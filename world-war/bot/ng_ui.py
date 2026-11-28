@@ -836,7 +836,13 @@ def register_handlers(bot, app_ctx: dict):
                 rows = []
                 if game.is_primary_owner(pid):
                     rows.append([("➕ افزودن مالک", "ng:owners"), ("🛡 لیست مالکان", "ng:owners")])
+                try:
+                    away = await game.get_owner_away()
+                except Exception:
+                    away = False
+                avail_label = "🔕 در دسترس نیستم (فعال)" if away else "🔔 در دسترس هستم"
                 rows += [
+                    [(avail_label, "ng:oaway"), ("🔄 تغییر دسترسی", "ng:oaway")],
                     [("👤 بازیکنان", "ng:o:hub:players"), ("🗺 کشورها", "ng:o:hub:countries")],
                     [("🛡 Sethp ۱۰۰۰/۱۰۰۰", "ng:ohpfull")],
                     [("☠️ هاردکور", "ng:ohardcore:status"), ("💸 کسر همگانی", "ng:omassdeduct")],
@@ -846,9 +852,15 @@ def register_handlers(bot, app_ctx: dict):
                     [("⚙️ تنظیمات", "ng:o:hub:settings"), ("📋 گزارش‌ها", "ng:o:hub:logs")],
                     [("🎫 تیکت‌ها", "ng:otix"), ("🔍 جستجوی بن", "ng:obansearch")],
                 ]
+                avail_line = (
+                    "وضعیت شما: 🔕 در دسترس نیستم (تأییدها خودکار)"
+                    if away else
+                    "وضعیت شما: 🔔 در دسترس هستم (تأیید دستی)"
+                )
                 await reply(
                     message,
-                    str(summary) + chr(10) + chr(10) + "بخش را انتخاب کنید. با ورود به هر دسته، همین پیام به‌روز می‌شود.",
+                    str(summary) + chr(10) + avail_line + chr(10) + chr(10)
+                    + "بخش را انتخاب کنید. با ورود به هر دسته، همین پیام به‌روز می‌شود.",
                     ik(rows),
                 )
                 return
@@ -5207,17 +5219,31 @@ def register_handlers(bot, app_ctx: dict):
                 return
             if data == "ng:oaway":
                 cur = await game.get_owner_away()
+                if cur:
+                    status = "🔕 الان: در دسترس نیستم\n(درخواست‌ها/قوانین در صف به‌صورت خودکار تأیید می‌شوند)"
+                else:
+                    status = "🔔 الان: در دسترس هستم\n(تأیید دستی فعال است)"
                 rows = [
-                    [("🔕 فعال کردن", "ng:oaway:1"), ("🔔 خاموش کردن", "ng:oaway:0")],
+                    [("🔔 در دسترس هستم", "ng:oaway:0")],
+                    [("🔕 در دسترس نیستم", "ng:oaway:1")],
                     back_row(),
                 ]
-                st = "فعال" if cur else "غیرفعال"
-                await out(f"وضعیت «در دسترس نیستم»: {st}", ik(rows))
+                await out(
+                    "👤 وضعیت دسترسی مالک\n━━━━━━━━━━━━\n" + status + "\n\nحالت جدید را انتخاب کنید:",
+                    ik(rows),
+                )
                 return
             if data.startswith("ng:oaway:"):
                 en = data.endswith(":1")
                 try:
-                    await out(await game.set_owner_away(pid, en))
+                    msg = await game.set_owner_away(pid, en)
+                    cur = await game.get_owner_away()
+                    rows = [
+                        [("🔔 در دسترس هستم", "ng:oaway:0")],
+                        [("🔕 در دسترس نیستم", "ng:oaway:1")],
+                        back_row(),
+                    ]
+                    await out(str(msg) + ("\n\nوضعیت فعلی: 🔕 در دسترس نیستم" if cur else "\n\nوضعیت فعلی: 🔔 در دسترس هستم"), ik(rows))
                 except GameError as e:
                     await out(f"❌ {e}")
                 return
