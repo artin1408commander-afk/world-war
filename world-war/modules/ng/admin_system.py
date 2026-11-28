@@ -1096,85 +1096,50 @@ class AdminSystem:
     async def publish_log(self, channel: str, text: str) -> None:
         """channel: admin | public. DB is source of truth; delivery is best-effort.
 
-        Admin logs ALWAYS go to @wwadmin (never the main public game group).
-        Public logs go to the main game group (@warworld3).
+        Admin logs go to the Owner private chat (PV), not any group.
+        Public logs go to the main game group.
         """
         g = self.game
         if not g:
             return
         bot = getattr(g, "_bot_ref", None)
-        if not hasattr(self, "_log_dest_cache"):
-            self._log_dest_cache = {}
-        ADMIN_DEST = "@wwadmin"
+        if not bot or not hasattr(bot, "send_message"):
+            return
+        body = (text or "")[:3500]
         try:
             if channel == "admin":
-                # Never use main group. Prefer explicit admin log group only if
-                # it is set AND is not the same as the public main group.
-                dest = self._log_dest_cache.get("admin")
-                if not dest:
-                    dest = ADMIN_DEST
+                targets: list[int] = []
+                oid = int(getattr(g, "owner_id", 0) or 0)
+                if oid:
+                    targets.append(oid)
+                # extra owners if any
+                try:
+                    extra = getattr(g, "_extra_owner_ids", None) or set()
+                    for x in extra:
+                        xi = int(x)
+                        if xi and xi not in targets:
+                            targets.append(xi)
+                except Exception:
+                    pass
+                if not targets:
+                    log.warning("publish_log admin: no owner_id configured")
+                    return
+                for tid in targets:
                     try:
-                        main = str(await g.get_main_group() or "").strip()
+                        await bot.send_message(int(tid), body)
                     except Exception:
-                        main = ""
-                    try:
-                        # strict: only log_group_id, no fallback to main_group_id
-                        lg = ""
-                        if getattr(g, "log_group_id", None):
-                            lg = str(g.log_group_id).strip()
-                        if not lg and hasattr(g, "db"):
-                            meta = await g.db.fetchrow(
-                                "SELECT log_group_id FROM world_meta WHERE id=1"
-                            )
-                            if meta and meta.get("log_group_id"):
-                                lg = str(meta.get("log_group_id")).strip()
-                        if lg and lg != main and "warworld3" not in lg.lower().replace("@", ""):
-                            dest = lg if lg.startswith("@") or lg.lstrip("-").isdigit() else lg
-                    except Exception:
-                        dest = ADMIN_DEST
-                    # Final guard: never equal to main group
-                    try:
-                        main = str(await g.get_main_group() or "").strip()
-                    except Exception:
-                        main = ""
-                    if not dest or dest == main or dest in ("@warworld3", "warworld3"):
-                        dest = ADMIN_DEST
-                    self._log_dest_cache["admin"] = dest
+                        log.exception("publish_log admin PV to %s", tid)
             else:
-                dest = self._log_dest_cache.get("public")
-                if not dest:
-                    try:
-                        dest = await g.get_main_group()
-                    except Exception:
-                        dest = None
-                    dest = (str(dest).strip() if dest else "") or "@warworld3"
-                    self._log_dest_cache["public"] = dest
-            if bot and hasattr(bot, "send_message") and dest:
-                body = text[:3500]
-                if channel == "admin":
-                    # Try several Bale chat id forms for the private admin log group
-                    candidates = []
-                    for d in (dest, ADMIN_DEST, "wwadmin", "@wwadmin"):
-                        if d and d not in candidates:
-                            candidates.append(d)
-                    sent = False
-                    last_err = None
-                    for d in candidates:
-                        try:
-                            await bot.send_message(d, body)
-                            self._log_dest_cache["admin"] = d
-                            sent = True
-                            break
-                        except Exception as e:
-                            last_err = e
-                            continue
-                    if not sent:
-                        log.error("publish_log admin failed all dests %s last=%s", candidates, last_err)
-                else:
-                    try:
-                        await bot.send_message(dest, body)
-                    except Exception:
-                        log.exception("publish_log %s dest=%s", channel, dest)
+                dest = None
+                try:
+                    dest = await g.get_main_group()
+                except Exception:
+                    dest = None
+                dest = (str(dest).strip() if dest else "") or "@warworld3"
+                try:
+                    await bot.send_message(dest, body)
+                except Exception:
+                    log.exception("publish_log public dest=%s", dest)
         except Exception:
             log.exception("publish_log %s", channel)
 
