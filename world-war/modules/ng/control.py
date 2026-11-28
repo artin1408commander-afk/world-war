@@ -481,8 +481,17 @@ class ControlService:
     async def review_law(
         self, lid: int, actor: int, approve: bool, income_bonus: float = 0.0
     ) -> str:
-        if not self.g.is_owner(actor):
-            raise ControlError("فقط سازمان ملل / مالک")
+        # Owner OR staff with rules permission
+        allowed = self.g.is_owner(actor)
+        if not allowed:
+            try:
+                adm = getattr(self.g, "admin_sys", None)
+                if adm and await adm.check_perm(int(actor), "rules.handle"):
+                    allowed = True
+            except Exception:
+                allowed = False
+        if not allowed:
+            raise ControlError("مجوز بررسی قانون ندارید")
         law = await self.db.fetchrow("SELECT * FROM ng_laws WHERE id=$1", (lid,))
         if not law or law["status"] != "pending":
             raise ControlError("قانون یافت نشد یا بررسی شده")

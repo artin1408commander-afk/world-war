@@ -159,7 +159,8 @@ class AdminSystem:
                 duty_started_at TEXT,
                 active INTEGER NOT NULL DEFAULT 1,
                 staff_setup INTEGER NOT NULL DEFAULT 0,
-                notes TEXT DEFAULT ''
+                notes TEXT DEFAULT '',
+                country_code TEXT
             )
             """,
             """
@@ -242,6 +243,19 @@ class AdminSystem:
                 await self.db.execute(s)
             except Exception:
                 log.exception("admin schema")
+        for alt in (
+            "ALTER TABLE ng_staff ADD COLUMN country_code TEXT",
+            "ALTER TABLE ng_tickets ADD COLUMN handled_by BIGINT",
+            "ALTER TABLE ng_tickets ADD COLUMN accepted_by BIGINT",
+            "ALTER TABLE ng_tickets ADD COLUMN accepted_at TEXT",
+        ):
+            try:
+                await self.db.execute(alt)
+            except Exception:
+                try:
+                    await self.db.execute(alt.replace(" ADD COLUMN ", " ADD COLUMN IF NOT EXISTS "))
+                except Exception:
+                    pass
         # sequence-like ids for sqlite/postgres portability: use max+1
         for col_table in (
             "ng_duty_sessions",
@@ -801,16 +815,341 @@ class AdminSystem:
             f"اخطار دریافتی از مالک: {warn_n}",
         ])
 
+
+
+    # ── Staff warning (Helper Manager+) ───────────────────────────────
+    async def warn_staff(self, actor: int, target: int, reason: str) -> str:
+        if not await self.check_perm(actor, "staff.warn"):
+            raise PermissionError("مجوز اخطار به استاف ندارید.")
+        ar = await self.get_rank(actor)
+        tr = await self.get_rank(target)
+        if not tr:
+            raise ValueError("هدف عضو تیم نیست.")
+        # cannot warn equal/higher ranks (except creator)
+        if ar != "creator":
+            try:
+                if RANK_ORDER.index(tr) >= RANK_ORDER.index(ar):
+                    raise PermissionError("نمی‌توانید به رنک هم‌سطح یا بالاتر اخطار بدهید.")
+            except ValueError:
+                pass
+        reason = (reason or "").strip()[:800]
+        if not reason:
+            raise ValueError("دلیل خالی است.")
+        wid = await self._next_id("ng_staff_warnings")
+        await self.db.execute(
+            """
+            INSERT INTO ng_staff_warnings (id, staff_id, by_id, reason, created_at)
+            VALUES ($1,$2,$3,$4,$5)
+            """,
+            (wid, int(target), int(actor), reason, iso()),
+        )
+        await self.log_action(actor, "staff_warn", target, reason)
+        await self.publish_log(
+            "admin",
+            f"مالک/مدیر به ادمین {target} اخطار مدیریتی داد.\nReason: {reason}\nتوسط: {actor}",
+        )
+        return f"⚠️ اخطار مدیریتی برای استاف {target} ثبت شد."
+
+    # ── Money / Income / HP ───────────────────────────────────────────
+    async def admin_money(self, actor: int, target: int, mode: str, amount: float) -> str:
+        if not await self.check_perm(actor, "players.money"):
+            raise PermissionError("مجوز مالی ندارید.")
+        amount = float(amount)
+        if amount < 0:
+            raise ValueError("مبلغ منفی مجاز نیست.")
+        g = self.game
+        code = await g.resolve_country_for_player(int(target))
+        if not code:
+            raise ValueError("بازیکن کشور ندارد.")
+        row = await self.db.fetchrow(
+            "SELECT treasury FROM ng_countries WHERE country_code=$1", (code,)
+        )
+        before = float((row or {}).get("treasury") or 0)
+        mode = (mode or "").lower()
+        if mode == "give":
+            after = before + amount
+        elif mode == "take":
+            after = max(0.0, before - amount)
+        elif mode == "set":
+            after = amount
+        else:
+            raise ValueError("mode نامعتبر")
+        await self.db.execute(
+            "UPDATE ng_countries SET treasury=$1 WHERE country_code=$2",
+            (after, code),
+        )
+        try:
+            await g.sync_cash_from_country(code)
+        except Exception:
+            pass
+        await self.log_action(
+            actor, f"money_{mode}", target, f"{before}->{after} code={code}"
+        )
+        await self.publish_log(
+            "admin",
+            f"ادمین {actor} پول پلیر {target} را {mode} کرد.\nقبل: {int(before):,}\nبعد: {int(after):,}",
+        )
+        return f"✅ پول {target}: {int(before):,} → {int(after):,}"
+
+    async def admin_set_income(self, actor: int, target: int, amount: float) -> str:
+        if not await self.check_perm(actor, "players.income"):
+            raise PermissionError("مجوز درآمد ندارید.")
+        amount = max(0.0, float(amount))
+        g = self.game
+        code = await g.resolve_country_for_player(int(target))
+        if not code:
+            raise ValueError("بازیکن کشور ندارد.")
+        row = await self.db.fetchrow(
+            "SELECT COALESCE(daily_income,0) AS d, COALESCE(income_cut,0) AS c FROM ng_countries WHERE country_code=$1",
+            (code,),
+        )
+        before = float((row or {}).get("d") or 0)
+        # set effective daily_income and clear cut; also base grant
+        try:
+            await self.db.execute(
+                "UPDATE ng_countries SET daily_income=$1, income_cut=0 WHERE country_code=$2",
+                (amount, code),
+            )
+        except Exception:
+            await self.db.execute(
+                "UPDATE ng_countries SET daily_income=$1 WHERE country_code=$2",
+                (amount, code),
+            )
+        try:
+            await self.db.execute(
+                "UPDATE ng_country_control SET base_daily_income=$1 WHERE country_code=$2",
+                (amount, code),
+            )
+        except Exception:
+            pass
+        await self.log_action(actor, "set_income", target, f"{before}->{amount}")
+        await self.publish_log(
+            "admin",
+            f"ادمین {actor} درآمد روزانه پلیر {target} را از {int(before):,} به {int(amount):,} تغییر داد.",
+        )
+        return f"✅ درآمد روزانه {target}: {int(before):,} → {int(amount):,}"
+
+    async def admin_set_hp(self, actor: int, target: int, hp: float) -> str:
+        if not await self.check_perm(actor, "players.hp"):
+            raise PermissionError("مجوز HP ندارید.")
+        hp = float(hp)
+        if hp < 1:
+            raise ValueError("حداقل HP برابر ۱ است.")
+        rank = await self.get_rank(actor)
+        if rank != "creator" and hp > HP_STAFF_CAP:
+            raise ValueError(f"حداکثر HP برای رنک شما {HP_STAFF_CAP} است.")
+        g = self.game
+        code = await g.resolve_country_for_player(int(target))
+        if not code:
+            raise ValueError("بازیکن کشور ندارد.")
+        row = await self.db.fetchrow(
+            "SELECT hp, max_hp FROM ng_countries WHERE country_code=$1", (code,)
+        )
+        before = float((row or {}).get("hp") or 0)
+        max_hp = float((row or {}).get("max_hp") or 1000)
+        if rank != "creator":
+            max_hp = max(max_hp, HP_STAFF_CAP)
+            if hp > max_hp:
+                max_hp = hp
+        else:
+            max_hp = max(max_hp, hp)
+        await self.db.execute(
+            "UPDATE ng_countries SET hp=$1, max_hp=$2 WHERE country_code=$3",
+            (hp, max_hp, code),
+        )
+        await self.log_action(actor, "set_hp", target, f"{before}->{hp}")
+        await self.publish_log(
+            "admin",
+            f"ادمین {actor} HP پلیر {target} را از {int(before)} به {int(hp)} تغییر داد.",
+        )
+        return f"✅ HP {target}: {int(before)} → {int(hp)}"
+
+    # ── Country Manager ───────────────────────────────────────────────
+    async def set_staff_country(self, actor: int, target: int, country_code: str) -> str:
+        if not await self.check_perm(actor, "staff.manage"):
+            raise PermissionError("فقط Creator")
+        code = (country_code or "").strip().upper()
+        row = await self.db.fetchrow(
+            "SELECT country_code FROM ng_countries WHERE country_code=$1", (code,)
+        )
+        if not row:
+            raise ValueError("کشور یافت نشد.")
+        await self.db.execute(
+            "UPDATE ng_staff SET country_code=$1, rank='country_manager' WHERE player_id=$2",
+            (code, int(target)),
+        )
+        await self.log_action(actor, "assign_country_manager", target, code)
+        return f"✅ {target} به‌عنوان Country Manager کشور {code} ثبت شد."
+
+    async def staff_country(self, pid: int) -> str | None:
+        st = await self.get_staff(pid)
+        if not st:
+            return None
+        return st.get("country_code")
+
+    async def assert_country_scope(self, pid: int, target_player: int) -> None:
+        rank = await self.get_rank(pid)
+        if rank != "country_manager":
+            return
+        my = await self.staff_country(pid)
+        if not my:
+            raise PermissionError("کشور به شما تخصیص داده نشده.")
+        g = self.game
+        code = await g.resolve_country_for_player(int(target_player))
+        if code != my:
+            raise PermissionError("فقط بازیکنان کشور خودتان.")
+
+    # ── Group logging ─────────────────────────────────────────────────
+    async def publish_log(self, channel: str, text: str) -> None:
+        """channel: admin | public. Always DB already via log_action; this is delivery."""
+        g = self.game
+        if not g:
+            return
+        bot = getattr(g, "_bot_ref", None)
+        try:
+            if channel == "admin":
+                dest = "wwadmin"
+                try:
+                    lg = await g.get_log_group()
+                    if lg:
+                        dest = lg
+                except Exception:
+                    pass
+            else:
+                dest = await g.get_main_group() or "warworld3"
+            if bot and hasattr(bot, "send_message") and dest:
+                await bot.send_message(dest, text[:3500])
+        except Exception:
+            log.exception("publish_log %s", channel)
+
+    async def log_public(self, kind: str, text: str) -> None:
+        await self.log_action(0, f"public_{kind}", 0, text[:500])
+        await self.publish_log("public", text)
+
+    # ── Duty heartbeat & restore ──────────────────────────────────────
+    async def duty_heartbeat(self) -> int:
+        """Refresh active duty durations into daily stats without double-counting.
+
+        Strategy: store last_heartbeat_at on session via duration_sec snapshot of
+        elapsed since start minus already committed. We only update in-memory
+        display fields; final commit still on Off Duty.
+        Returns number of active sessions touched.
+        """
+        n = 0
+        try:
+            rows = await self.db.fetch(
+                """
+                SELECT id, player_id, started_at, duration_sec
+                FROM ng_duty_sessions WHERE COALESCE(active,1)=1
+                """
+            )
+        except Exception:
+            return 0
+        now = now_utc()
+        for r in rows or []:
+            started = parse_iso(r.get("started_at"))
+            if not started:
+                continue
+            elapsed = max(0, int((now - started).total_seconds()))
+            try:
+                await self.db.execute(
+                    "UPDATE ng_duty_sessions SET duration_sec=$1 WHERE id=$2 AND COALESCE(active,1)=1",
+                    (elapsed, int(r["id"])),
+                )
+                n += 1
+            except Exception:
+                pass
+        return n
+
+    async def restore_duty_sessions(self) -> int:
+        """After restart: keep active sessions; mark staff on duty if session active."""
+        n = 0
+        try:
+            rows = await self.db.fetch(
+                "SELECT player_id, started_at FROM ng_duty_sessions WHERE COALESCE(active,1)=1"
+            )
+            for r in rows or []:
+                pid = int(r["player_id"])
+                await self.db.execute(
+                    """
+                    UPDATE ng_staff SET duty_status='on', duty_started_at=COALESCE(duty_started_at,$1)
+                    WHERE player_id=$2 AND COALESCE(active,1)=1
+                    """,
+                    (r.get("started_at"), pid),
+                )
+                n += 1
+        except Exception:
+            log.exception("restore duty")
+        return n
+
+    async def format_staff_profile_full(self, pid: int) -> str:
+        base = await self.format_staff_profile(pid)
+        lines = [base, "", "📜 تاریخچه رنک:"]
+        try:
+            rows = await self.db.fetch(
+                "SELECT * FROM ng_rank_history WHERE player_id=$1 ORDER BY id DESC LIMIT 8",
+                (int(pid),),
+            )
+            if not rows:
+                lines.append("—")
+            for r in rows or []:
+                lines.append(
+                    f"• {r.get('old_rank')} → {r.get('new_rank')} توسط {r.get('by_id')} @ {r.get('created_at')}"
+                )
+        except Exception:
+            lines.append("—")
+        lines.append("")
+        lines.append("⚠️ اخطارهای مدیریتی:")
+        try:
+            rows = await self.db.fetch(
+                "SELECT * FROM ng_staff_warnings WHERE staff_id=$1 ORDER BY id DESC LIMIT 5",
+                (int(pid),),
+            )
+            if not rows:
+                lines.append("—")
+            for r in rows or []:
+                lines.append(f"• توسط {r.get('by_id')}: {r.get('reason')[:80]} ({r.get('created_at')})")
+        except Exception:
+            lines.append("—")
+        lines.append("")
+        lines.append("🧾 آخرین اقدامات:")
+        try:
+            rows = await self.db.fetch(
+                "SELECT * FROM ng_admin_action_logs WHERE admin_id=$1 ORDER BY id DESC LIMIT 8",
+                (int(pid),),
+            )
+            if not rows:
+                lines.append("—")
+            for r in rows or []:
+                lines.append(f"• {r.get('action')} → {r.get('target_id')} | {str(r.get('detail') or '')[:60]}")
+        except Exception:
+            lines.append("—")
+        st = await self.get_staff(pid)
+        if st and st.get("country_code"):
+            lines.append(f"\n🌍 کشور مدیریتی: {st.get('country_code')}")
+        return "\n".join(lines)
+
+
     def main_panel_rows(self, rank: str) -> list[list[tuple[str, str]]]:
-        """Inline button rows for duty panel by rank."""
-        rows = [
-            [("🔴 Off Duty", "ad:offduty")],
-            [("👤 بازیکنان", "ad:players"), ("🔍 سرچ بازیکن", "ad:psearch")],
-            [("🎫 تیکت‌ها", "ad:tickets"), ("📜 قوانین", "ad:rules")],
-            [("📢 بیانیه‌ها", "ad:statements"), ("🌍 کشورها", "ad:countries")],
-        ]
+        """Inline button rows for duty panel by rank (permission-filtered)."""
+        rank = (rank or "helper").lower()
+        rows = [[("🔴 Off Duty", "ad:offduty")]]
+        if has_perm(rank, "players.view"):
+            rows.append([("👤 بازیکنان", "ad:players"), ("🔍 سرچ بازیکن", "ad:psearch")])
+        if has_perm(rank, "tickets.handle"):
+            rows.append([("🎫 تیکت‌ها", "ad:tickets")])
+        if has_perm(rank, "rules.handle"):
+            rows.append([("📜 قوانین", "ad:rules")])
+        if has_perm(rank, "statements.handle"):
+            rows.append([("📢 بیانیه‌ها", "ad:statements")])
+        if has_perm(rank, "countries.list"):
+            rows.append([("🌍 کشورها", "ad:countries")])
+        if rank == "country_manager":
+            rows.append([("🏛 کشور من (مدیر)", "ad:cm:home")])
         if has_perm(rank, "helpers.manage"):
-            rows.append([("🛡 مدیریت Helper", "ad:helpers")])
+            rows.append([("🛡 مدیریت استاف", "ad:helpers")])
+        if has_perm(rank, "players.ban"):
+            rows.append([("🚫 بن/آن‌بن", "ad:moderation")])
         if has_perm(rank, "owner.panel"):
             rows.append([("👑 پنل مالک", "ad:owner")])
         rows.append([("📊 وضعیت Duty", "ad:status")])

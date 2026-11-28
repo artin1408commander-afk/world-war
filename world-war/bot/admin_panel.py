@@ -169,43 +169,58 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         return True
 
     if data == "ad:tickets":
-        # list open tickets from existing schema
+        if not await adm.check_perm(pid, "tickets.handle"):
+            await out("❌ مجوز تیکت ندارید.")
+            return True
         try:
-            rows = await game.db.fetch(
-                "SELECT id, player_id, status, created_at FROM ng_tickets WHERE COALESCE(status,'open') IN ('open','pending','new') ORDER BY id DESC LIMIT 20"
-            )
+            rows = await game.list_open_tickets()
         except Exception:
+            log.exception("list_open_tickets")
             rows = []
-        lines = ["🎫 تیکت‌های در انتظار:", ""]
+        lines = ["🎫 تیکت‌های باز:", ""]
         btns = []
         if not rows:
             lines.append("موردی نیست.")
         for r in rows or []:
-            lines.append(f"#{r['id']} — بازیکن {r.get('player_id')} — {r.get('status')}")
-            btns.append([(f"تیکت #{r['id']}", f"ad:tix:{r['id']}")])
+            lines.append(
+                f"#{r['id']} — بازیکن {r.get('player_id')} — {r.get('status')} — "
+                f"{(r.get('subject') or '')[:40]}"
+            )
+            btns.append([(f"#{r['id']} بازیکن {r.get('player_id')}", f"ad:tix:{r['id']}")])
         btns.append([("↩️ پنل اصلی", "ad:home")])
         await out("\n".join(lines), _ik(btns))
         return True
 
-    if data.startswith("ad:tix:"):
+    if data.startswith("ad:tix:") and not data.startswith("ad:tixok:") and not data.startswith("ad:tixreply:") and not data.startswith("ad:tixclose:"):
         tid = int(data.split(":")[-1])
         try:
-            row = await game.db.fetchrow("SELECT * FROM ng_tickets WHERE id=$1", (tid,))
+            row = await game.get_ticket(tid)
         except Exception:
             row = None
         if not row:
             await out("تیکت پیدا نشد.", _ik([[("↩️", "ad:tickets")]]))
             return True
-        body = (
-            f"🎫 تیکت #{tid}\n"
-            f"بازیکن: {row.get('player_id')}\n"
-            f"وضعیت: {row.get('status')}\n"
-            f"متن: {(row.get('body') or row.get('message') or row.get('text') or '—')[:500]}"
-        )
+        try:
+            msgs = await game.ticket_messages(tid, limit=10)
+        except Exception:
+            msgs = []
+        lines = [
+            f"🎫 تیکت #{tid}",
+            f"بازیکن: {row.get('player_id')}",
+            f"وضعیت: {row.get('status')}",
+            f"موضوع: {row.get('subject') or '—'}",
+            f"پذیرش‌کننده: {row.get('accepted_by') or row.get('handled_by') or '—'}",
+            "",
+            "آخرین پیام‌ها:",
+        ]
+        for m in msgs or []:
+            who = "ادمین" if int(m.get("is_admin") or 0) else "کاربر"
+            lines.append(f"• [{who}] {(m.get('body') or '')[:200]}")
         await out(
-            body,
+            "\n".join(lines),
             _ik([
-                [("✅ قبول رسیدگی", f"ad:tixok:{tid}")],
+                [("✅ قبول", f"ad:tixok:{tid}"), ("💬 پاسخ", f"ad:tixreply:{tid}")],
+                [("🔒 بستن", f"ad:tixclose:{tid}")],
                 [("↩️ تیکت‌ها", "ad:tickets"), ("↩️ پنل", "ad:home")],
             ]),
         )
@@ -216,30 +231,233 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         if not await adm.check_perm(pid, "tickets.handle"):
             await out("❌ مجوز ندارید.")
             return True
+        row = await game.get_ticket(tid)
+        if not row:
+            await out("تیکت نیست.")
+            return True
+        acc = row.get("accepted_by")
+        if acc and int(acc) != int(pid) and str(row.get("status")) == "open":
+            await out(f"این تیکت توسط {acc} پذیرفته شده است.")
+            return True
+        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
         try:
             await game.db.execute(
-                "UPDATE ng_tickets SET status='handled', handled_by=$1 WHERE id=$2",
-                (int(pid), tid),
+                "UPDATE ng_tickets SET accepted_by=$1, accepted_at=$2, handled_by=$1, updated_at=$2 WHERE id=$3",
+                (int(pid), now, tid),
             )
         except Exception:
             try:
                 await game.db.execute(
-                    "UPDATE ng_tickets SET status='handled' WHERE id=$1",
-                    (tid,),
+                    "UPDATE ng_tickets SET handled_by=$1, updated_at=$2 WHERE id=$3",
+                    (int(pid), now, tid),
                 )
             except Exception:
-                log.exception("ticket handle")
+                log.exception("accept ticket")
         await adm._bump_stat(pid, "tickets")
-        await adm.log_action(pid, "ticket_handle", tid, "")
-        await out(f"✅ تیکت #{tid} رسیدگی شد.", _ik([[("↩️", "ad:tickets")]]))
+        await adm.log_action(pid, "ticket_accept", tid, "")
+        await adm.publish_log("admin", f"ادمین {pid} تیکت #{tid} را پذیرفت.")
+        await out(f"✅ تیکت #{tid} به شما اختصاص یافت.", _ik([[("🎫 باز کردن", f"ad:tix:{tid}")], [("↩️", "ad:tickets")]]))
         return True
 
-    if data in ("ad:rules", "ad:statements", "ad:countries"):
-        label = {"ad:rules": "قوانین", "ad:statements": "بیانیه‌ها", "ad:countries": "کشورها"}[data]
+    if data.startswith("ad:tixreply:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "tickets.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_tix_reply", ticket_id=tid)
+        await out(f"پاسخ تیکت #{tid} را بنویسید:", _ik([cancel_row(), [("↩️", f"ad:tix:{tid}")]]))
+        return True
+
+    if data.startswith("ad:tixclose:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "tickets.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            msg = await game.close_ticket(tid, pid)
+        except Exception as e:
+            msg = f"❌ {e}"
+        await adm.log_action(pid, "ticket_close", tid, "")
+        await adm.publish_log("admin", f"ادمین {pid} تیکت #{tid} را بست.")
+        await out(msg if isinstance(msg, str) else f"✅ تیکت #{tid} بسته شد.", _ik([[("↩️", "ad:tickets")]]))
+        return True
+
+    if data == "ad:rules":
+        if not await adm.check_perm(pid, "rules.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            rows = await game.control.pending_laws()
+        except Exception:
+            log.exception("pending_laws")
+            rows = []
+        lines = ["📜 قوانین در انتظار:", ""]
+        btns = []
+        if not rows:
+            lines.append("موردی نیست.")
+        for r in rows or []:
+            lines.append(f"#{r['id']} — {r.get('country_code')} — {(r.get('title') or '')[:40]}")
+            btns.append([(f"#{r['id']}", f"ad:law:{r['id']}")])
+        btns.append([("↩️ پنل", "ad:home")])
+        await out("\n".join(lines), _ik(btns))
+        return True
+
+    if data.startswith("ad:law:") and data.count(":") == 2:
+        lid = int(data.split(":")[-1])
+        try:
+            law = await game.db.fetchrow("SELECT * FROM ng_laws WHERE id=$1", (lid,))
+        except Exception:
+            law = None
+        if not law:
+            await out("قانون پیدا نشد.", _ik([[("↩️", "ad:rules")]]))
+            return True
+        body = (
+            f"📜 قانون #{lid}\n"
+            f"کشور: {law.get('country_code')}\n"
+            f"عنوان: {law.get('title')}\n"
+            f"وضعیت: {law.get('status')}\n"
+            f"متن: {(law.get('body') or law.get('text') or '')[:800]}"
+        )
+        rows = []
+        if str(law.get("status")) == "pending":
+            rows.append([("✅ تأیید", f"ad:lawok:{lid}"), ("❌ رد", f"ad:lawno:{lid}")])
+        rows.append([("↩️ قوانین", "ad:rules"), ("↩️ پنل", "ad:home")])
+        await out(body, _ik(rows))
+        return True
+
+    if data.startswith("ad:lawok:") or data.startswith("ad:lawno:"):
+        lid = int(data.split(":")[-1])
+        approve = data.startswith("ad:lawok:")
+        if not await adm.check_perm(pid, "rules.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            if hasattr(game.control, "review_law"):
+                msg = await game.control.review_law(lid, pid, approve)
+            else:
+                status = "approved" if approve else "rejected"
+                await game.db.execute(
+                    "UPDATE ng_laws SET status=$1, reviewed_at=$2, reviewed_by=$3 WHERE id=$4 AND status='pending'",
+                    (status, __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(), int(pid), lid),
+                )
+                msg = f"✅ قانون #{lid} → {status}"
+        except Exception as e:
+            log.exception("review law")
+            msg = f"❌ {e}"
+        await adm._bump_stat(pid, "rules")
+        await adm.log_action(pid, "law_approve" if approve else "law_reject", lid, "")
+        await adm.publish_log("admin", f"ادمین {pid} قانون #{lid} را {'تأیید' if approve else 'رد'} کرد.")
+        await out(str(msg), _ik([[("↩️ قوانین", "ad:rules")]]))
+        return True
+
+    if data == "ad:statements":
+        if not await adm.check_perm(pid, "statements.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            rows = await game.db.fetch(
+                "SELECT * FROM ng_statements WHERE status='pending' ORDER BY id DESC LIMIT 30"
+            )
+        except Exception:
+            rows = []
+        lines = ["📢 بیانیه‌های در انتظار:", ""]
+        btns = []
+        if not rows:
+            lines.append("موردی نیست.")
+        for r in rows or []:
+            lines.append(f"#{r['id']} — {r.get('country_code')} — {(r.get('body') or '')[:40]}")
+            btns.append([(f"#{r['id']}", f"ad:stmt:{r['id']}")])
+        btns.append([("↩️ پنل", "ad:home")])
+        await out("\n".join(lines), _ik(btns))
+        return True
+
+    if data.startswith("ad:stmt:") and data.count(":") == 2:
+        sid = int(data.split(":")[-1])
+        try:
+            s = await game.db.fetchrow("SELECT * FROM ng_statements WHERE id=$1", (sid,))
+        except Exception:
+            s = None
+        if not s:
+            await out("بیانیه نیست.", _ik([[("↩️", "ad:statements")]]))
+            return True
+        body = (
+            f"📢 بیانیه #{sid}\nکشور: {s.get('country_code')}\nوضعیت: {s.get('status')}\n\n{(s.get('body') or '')[:1000]}"
+        )
+        rows = []
+        if str(s.get("status")) == "pending":
+            rows.append([("✅ تأیید", f"ad:stmtok:{sid}"), ("❌ رد", f"ad:stmtno:{sid}")])
+        rows.append([("↩️", "ad:statements"), ("↩️ پنل", "ad:home")])
+        await out(body, _ik(rows))
+        return True
+
+    if data.startswith("ad:stmtok:") or data.startswith("ad:stmtno:"):
+        sid = int(data.split(":")[-1])
+        approve = data.startswith("ad:stmtok:")
+        if not await adm.check_perm(pid, "statements.handle"):
+            await out("❌ مجوز ندارید.")
+            return True
+        try:
+            msg = await game.review_statement(sid, approve, pid)
+        except Exception as e:
+            msg = f"❌ {e}"
+        await adm._bump_stat(pid, "statements")
+        await adm.log_action(pid, "stmt_approve" if approve else "stmt_reject", sid, "")
+        await adm.publish_log("admin", f"ادمین {pid} بیانیه #{sid} را {'تأیید' if approve else 'رد'} کرد.")
+        await out(str(msg), _ik([[("↩️", "ad:statements")]]))
+        return True
+
+    if data == "ad:countries":
+        try:
+            rows = await game.db.fetch(
+                """
+                SELECT country_code, name_fa, owner_player_id, treasury, daily_income, hp
+                FROM ng_countries
+                WHERE owner_player_id IS NOT NULL AND COALESCE(is_destroyed,0)=0
+                ORDER BY name_fa LIMIT 25
+                """
+            )
+        except Exception:
+            rows = []
+        lines = ["🌍 کشورهای فعال:", ""]
+        for r in rows or []:
+            lines.append(
+                f"• {r.get('name_fa') or r.get('country_code')} | owner={r.get('owner_player_id')} | "
+                f"💰{int(float(r.get('treasury') or 0)):,}"
+            )
+        await out("\n".join(lines), _ik([[("↩️ پنل", "ad:home")]]))
+        return True
+
+    if data == "ad:cm:home":
+        code = await adm.staff_country(pid)
+        if not code:
+            await out("کشور مدیریتی تخصیص داده نشده.", _ik([[("↩️", "ad:home")]]))
+            return True
+        c = await game.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
+        players = await game.db.fetch(
+            "SELECT player_id, username, display_name FROM ng_players WHERE country_code=$1 LIMIT 30",
+            (code,),
+        )
+        lines = [
+            f"🏛 مدیریت کشور {code}",
+            f"نام: {(c or {}).get('name_fa')}",
+            f"خزانه: {int(float((c or {}).get('treasury') or 0)):,}",
+            f"درآمد: {int(float((c or {}).get('daily_income') or 0)):,}",
+            "",
+            "بازیکنان:",
+        ]
+        btns = []
+        for p in players or []:
+            lines.append(f"• {p.get('display_name') or p.get('username') or p['player_id']}")
+            btns.append([(str(p['player_id']), f"ad:pv:{p['player_id']}")])
+        btns.append([("↩️ پنل", "ad:home")])
+        await out("\n".join(lines), _ik(btns))
+        return True
+
+    if data == "ad:moderation":
         await out(
-            f"بخش {label}: از سیستم فعلی بازی برای تأیید/رد استفاده می‌شود.\n"
-            f"آمار رسیدگی در پروفایل ادمین ثبت می‌شود.",
-            _ik([[("↩️ پنل اصلی", "ad:home")]]),
+            "🚫 بن از مسیر پنل مالک/بازیکن موجود انجام می‌شود.\nپروفایل بازیکن → ابزارها",
+            _ik([[("🔍 سرچ", "ad:psearch"), ("↩️", "ad:home")]]),
         )
         return True
 
@@ -260,8 +478,77 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
 
     if data.startswith("ad:staff:"):
         tid = int(data.split(":")[-1])
-        body = await adm.format_staff_profile(tid)
-        await out(body, _ik([[("↩️", "ad:helpers")], [("↩️ پنل", "ad:home")]]))
+        try:
+            body = await adm.format_staff_profile_full(tid)
+        except Exception:
+            body = await adm.format_staff_profile(tid)
+        rows = [[("↩️", "ad:helpers"), ("↩️ پنل", "ad:home")]]
+        if await adm.check_perm(pid, "staff.warn"):
+            rows.insert(0, [("⚠️ اخطار مدیریتی", f"ad:staffwarn:{tid}")])
+        await out(body, _ik(rows))
+        return True
+
+    if data.startswith("ad:staffwarn:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "staff.warn"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_staff_warn", target=tid)
+        await out(f"متن اخطار مدیریتی برای استاف `{tid}` را بفرستید:", _ik([cancel_row()]))
+        return True
+
+
+    if data.startswith("ad:money:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.money"):
+            await out("❌ مجوز مالی ندارید.")
+            return True
+        try:
+            await adm.assert_country_scope(pid, tid)
+        except PermissionError as e:
+            await out(f"❌ {e}")
+            return True
+        await out(
+            f"💰 مدیریت پول بازیکن {tid}",
+            _ik([
+                [("➕ دادن", f"ad:moneygive:{tid}"), ("➖ گرفتن", f"ad:moneytake:{tid}")],
+                [("⚙️ ست کردن", f"ad:moneyset:{tid}")],
+                [("📈 ست درآمد", f"ad:incset:{tid}")],
+                [("👤 پروفایل", f"ad:pv:{tid}"), ("↩️ پنل", "ad:home")],
+            ]),
+        )
+        return True
+
+    if data.startswith("ad:moneygive:") or data.startswith("ad:moneytake:") or data.startswith("ad:moneyset:"):
+        tid = int(data.split(":")[-1])
+        mode = "give" if "give" in data else ("take" if "take" in data else "set")
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_money", target=tid, mode=mode)
+        await out(f"مبلغ را برای mode={mode} بازیکن {tid} بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data.startswith("ad:incset:"):
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.income"):
+            await out("❌ مجوز ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_income", target=tid)
+        await out(f"درآمد روزانه جدید برای {tid} را بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data.startswith("ad:hp:") and data.count(":") == 2:
+        tid = int(data.split(":")[-1])
+        if not await adm.check_perm(pid, "players.hp"):
+            await out("❌ مجوز HP ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_hp", target=tid)
+        await out(
+            f"HP جدید برای {tid} را بفرستید.\nحداقل ۱ — حداکثر برای غیراصلی: 2000",
+            _ik([cancel_row()]),
+        )
         return True
 
     if data == "ad:owner" or data.startswith("ad:owner:"):
@@ -275,12 +562,15 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         if sub == "list":
             staff = await adm.list_staff()
             lines = ["📋 تیم مدیریت:", ""]
+            btns = []
             for s in staff:
                 lines.append(
                     f"• {s['player_id']} — {rank_label(s.get('rank'))} — "
                     f"{'On' if s.get('duty_status')=='on' else 'Off'}"
                 )
-            await out("\n".join(lines) or "خالی", _ik([[("↩️", "ad:owner")]]))
+                btns.append([(f"{s['player_id']} {rank_label(s.get('rank'))}", f"ad:staff:{s['player_id']}")])
+            btns.append([("↩️", "ad:owner")])
+            await out("\n".join(lines) if staff else "خالی", _ik(btns))
             return True
         if sub == "add":
             from bot.ng_ui import _set_pending, cancel_row

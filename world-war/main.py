@@ -254,6 +254,29 @@ async def world_news_loop(game: Game):
             await asyncio.sleep(120)
 
 
+
+async def staff_admin_loop(game) -> None:
+    """Duty heartbeat every 20 min + jail sweep."""
+    import asyncio
+    # restore duty once at start
+    try:
+        if getattr(game, "admin_sys", None):
+            n = await game.admin_sys.restore_duty_sessions()
+            log.info("restored duty sessions=%s", n)
+    except Exception:
+        log.exception("restore duty")
+    while True:
+        try:
+            await asyncio.sleep(20 * 60)
+            if getattr(game, "admin_sys", None):
+                touched = await game.admin_sys.duty_heartbeat()
+                expired = await game.admin_sys.sweep_expired_jails()
+                log.info("staff heartbeat sessions=%s jails_expired=%s", touched, expired)
+        except Exception:
+            log.exception("staff_admin_loop")
+            await asyncio.sleep(60)
+
+
 async def async_main() -> None:
     settings = load_settings()
     logging.getLogger().setLevel(settings.log_level)
@@ -306,6 +329,8 @@ async def async_main() -> None:
         asyncio.create_task(group_log_loop(game, bot))
         asyncio.create_task(owner_inbox_loop(game, bot, settings.owner_id))
         asyncio.create_task(dm_notice_loop(game, bot))
+        game._bot_ref = bot
+        asyncio.create_task(staff_admin_loop(game))
         log.info("Starting Bale bot (python-bale-bot)")
         # python-bale-bot on Railway is the 2.5.0-style package:
         #   Bot.connect() -> get_me() + updater.start() (long-poll forever)

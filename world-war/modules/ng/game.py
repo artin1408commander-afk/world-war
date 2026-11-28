@@ -3381,8 +3381,15 @@ class Game:
         return "✅ بیانیه برای بررسی مالک ارسال شد."
 
     async def review_statement(self, sid: int, approve: bool, actor: int) -> str:
-        if not self.owner_id or int(actor) != int(self.owner_id):
-            raise GameError("فقط مالک")
+        allowed = self.owner_id and int(actor) == int(self.owner_id)
+        if not allowed:
+            try:
+                if getattr(self, "admin_sys", None) and await self.admin_sys.check_perm(int(actor), "statements.handle"):
+                    allowed = True
+            except Exception:
+                allowed = False
+        if not allowed:
+            raise GameError("مجوز بررسی بیانیه ندارید")
         s = await self.db.fetchrow("SELECT * FROM ng_statements WHERE id=$1", (sid,))
         if not s or s["status"] != "pending":
             raise GameError("یافت نشد")
