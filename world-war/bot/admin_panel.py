@@ -86,12 +86,10 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
             if p:
                 name = p.get("display_name") or p.get("username")
             name = name or str(pid)
-            gref = await game.get_main_group()
-            if gref and hasattr(bot, "send_message"):
-                await bot.send_message(
-                    gref,
-                    f"ادمین {name} تایم کاری خود را آغاز کرد و On Duty شد.",
-                )
+            await adm.publish_log(
+                "admin",
+                f"🟢 On Duty\nادمین {name} ({pid}) تایم کاری خود را آغاز کرد.",
+            )
         except Exception:
             log.exception("duty announce on")
     return True
@@ -117,9 +115,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         try:
             p = await game.db.fetchrow("SELECT display_name, username FROM ng_players WHERE player_id=$1", (int(pid),))
             name = (p or {}).get("display_name") or (p or {}).get("username") or str(pid)
-            gref = await game.get_main_group()
-            if gref and hasattr(bot, "send_message"):
-                await bot.send_message(gref, f"ادمین {name} تایم کاری خود را به اتمام رساند و Off Duty شد.")
+            await adm.publish_log("admin", f"🔴 Off Duty | ادمین {name} ({pid}) تایم را تمام کرد.")
         except Exception:
             log.exception("duty announce off")
         return True
@@ -201,9 +197,8 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             msg = f"❌ {e}"
         await out(msg, _ik([[("👤 پروفایل", f"ad:pv:{tid}")], [("↩️ پنل", "ad:home")]]))
         try:
-            gref = await game.get_main_group()
-            if gref and hasattr(bot, "send_message"):
-                await bot.send_message(gref, f"🔓 پلیر {tid} توسط ادمین {pid} از حبس موقت خارج شد.")
+            await adm.publish_log("admin", f"🔓 Unjail | پلیر {tid} توسط ادمین {pid}")
+            await adm.log_public("unjail", f"🔓 پلیر {tid} توسط ادمین {pid} از حبس موقت خارج شد.")
         except Exception:
             pass
         return True
@@ -847,13 +842,14 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         await _clear_pending(game, pid)
         await reply(message, msg, ik([[("👤", f"ad:pv:{tid}")], [("↩️", "ad:home")]]))
         try:
-            gref = await game.get_main_group()
-            if gref and hasattr(bot, "send_message"):
-                await bot.send_message(
-                    gref,
-                    f"🔒 پلیر {tid} توسط ادمین {pid} به مدت {minutes} دقیقه در حبس موقت قرار گرفت.\nReason: {reason}",
-                )
-            await bot.send_message(int(tid), f"🔒 شما در حبس موقت قرار دارید.\nمدت: {minutes} دقیقه\nدلیل: {reason}")
+            await adm.publish_log("admin", f"🔒 Jail | پلیر {tid} توسط {pid} — {minutes} دقیقه | {reason}")
+            # public summary without internal detail dump
+            await adm.log_public(
+                "jail",
+                f"🔒 پلیر {tid} توسط ادمین {pid} به مدت {minutes} دقیقه در حبس موقت قرار گرفت.",
+            )
+            if hasattr(bot, "send_message"):
+                await bot.send_message(int(tid), f"🔒 شما در حبس موقت قرار دارید.\nمدت: {minutes} دقیقه\nدلیل: {reason}")
         except Exception:
             log.exception("jail notify")
         return True

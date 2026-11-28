@@ -1150,16 +1150,30 @@ class AdminSystem:
                     dest = (str(dest).strip() if dest else "") or "@warworld3"
                     self._log_dest_cache["public"] = dest
             if bot and hasattr(bot, "send_message") and dest:
-                try:
-                    await bot.send_message(dest, text[:3500])
-                except Exception:
-                    if channel == "admin" and dest != ADMIN_DEST:
+                body = text[:3500]
+                if channel == "admin":
+                    # Try several Bale chat id forms for the private admin log group
+                    candidates = []
+                    for d in (dest, ADMIN_DEST, "wwadmin", "@wwadmin"):
+                        if d and d not in candidates:
+                            candidates.append(d)
+                    sent = False
+                    last_err = None
+                    for d in candidates:
                         try:
-                            await bot.send_message(ADMIN_DEST, text[:3500])
-                            self._log_dest_cache["admin"] = ADMIN_DEST
-                        except Exception:
-                            log.exception("publish_log admin fallback")
-                    else:
+                            await bot.send_message(d, body)
+                            self._log_dest_cache["admin"] = d
+                            sent = True
+                            break
+                        except Exception as e:
+                            last_err = e
+                            continue
+                    if not sent:
+                        log.error("publish_log admin failed all dests %s last=%s", candidates, last_err)
+                else:
+                    try:
+                        await bot.send_message(dest, body)
+                    except Exception:
                         log.exception("publish_log %s dest=%s", channel, dest)
         except Exception:
             log.exception("publish_log %s", channel)
