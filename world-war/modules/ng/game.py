@@ -2524,7 +2524,31 @@ class Game:
             "systems": systems,
         }
 
+    async def _is_staff_country(self, code: str) -> bool:
+        """True if country is owned by active staff with staff_setup."""
+        try:
+            row = await self.db.fetchrow(
+                """
+                SELECT c.owner_player_id, s.active, s.staff_setup
+                FROM ng_countries c
+                LEFT JOIN ng_staff s ON s.player_id = c.owner_player_id
+                WHERE c.country_code=$1
+                """,
+                (code,),
+            )
+            if not row:
+                return False
+            return bool(row.get("owner_player_id")) and int(row.get("active") or 0) == 1 and int(row.get("staff_setup") or 0) == 1
+        except Exception:
+            return False
+
     async def _consume_item(self, code: str, item: str, qty: float = 1.0) -> None:
+        # Staff accounts do not consume operational items
+        try:
+            if await self._is_staff_country(code):
+                return
+        except Exception:
+            pass
         row = await self.db.fetchrow(
             "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
             (code, item),
@@ -4030,7 +4054,19 @@ class Game:
                 pass
 
         await self.admin_log(actor, "ban", f"ban {target} code={ban_code} days={ban_days} perm={ban_permanent}")
-        await self.broadcast_log("ban", f"🚫 بازیکن {target} توسط سازمان ملل مسدود شد.")
+        dur = "دائم" if ban_permanent else f"{ban_days} روز"
+        pub = f"🚫 پلیر {target} توسط ادمین {actor} به مدت {dur} بن شد.\nReason: {reason}"
+        try:
+            await self.broadcast_log("ban", pub)
+        except Exception:
+            log.exception("ban broadcast")
+        try:
+            if getattr(self, "admin_sys", None):
+                await self.admin_sys.log_action(actor, "ban", target, f"{dur}; {reason}")
+                await self.admin_sys.publish_log("admin", pub)
+                await self.admin_sys.log_public("ban", pub)
+        except Exception:
+            log.exception("ban admin_sys log")
         return self.format_ban_admin_receipt(await self.get_ban_info(target) or {})
 
     def format_ban_admin_receipt(self, ban: dict) -> str:
@@ -4090,7 +4126,18 @@ class Game:
             (int(target),),
         )
         await self.admin_log(actor, "unban", f"unban {target}")
-        await self.broadcast_log("unban", f"✅ مسدودیت بازیکن {target} برداشته شد.")
+        pub = f"🔓 پلیر {target} توسط ادمین {actor} از بن خارج شد."
+        try:
+            await self.broadcast_log("unban", pub)
+        except Exception:
+            log.exception("unban broadcast")
+        try:
+            if getattr(self, "admin_sys", None):
+                await self.admin_sys.log_action(actor, "unban", target, "")
+                await self.admin_sys.publish_log("admin", pub)
+                await self.admin_sys.log_public("unban", pub)
+        except Exception:
+            log.exception("unban admin_sys log")
         return "رفع مسدودیت انجام شد."
 
     async def _next_ticket_msg_id(self) -> int:

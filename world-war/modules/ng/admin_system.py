@@ -147,6 +147,36 @@ class AdminSystem:
     def __init__(self, db, game=None):
         self.db = db
         self.game = game
+        self._confirm_tokens: dict[str, dict] = {}
+        self._log_dest_cache: dict[str, str] = {}
+
+
+    def create_confirm_token(self, actor: int, payload: dict) -> str:
+        import secrets
+        tok = secrets.token_hex(8)
+        self._confirm_tokens[tok] = {
+            "actor": int(actor),
+            "payload": dict(payload),
+            "used": False,
+            "ts": now_utc().timestamp(),
+        }
+        # purge old
+        cutoff = now_utc().timestamp() - 900
+        dead = [k for k, v in self._confirm_tokens.items() if float(v.get("ts") or 0) < cutoff]
+        for k in dead:
+            self._confirm_tokens.pop(k, None)
+        return tok
+
+    def pop_confirm_token(self, actor: int, tok: str) -> dict | None:
+        st = self._confirm_tokens.get(tok)
+        if not st:
+            return None
+        if int(st.get("actor") or 0) != int(actor):
+            return None
+        if st.get("used"):
+            return None
+        st["used"] = True
+        return st.get("payload")
 
     async def ensure_schema(self) -> None:
         stmts = [
@@ -400,6 +430,63 @@ class AdminSystem:
         await self.log_action(actor, "rank_change", target, f"{old}->{new_rank}")
         return f"✅ رنک {target}: {rank_label(old)} → {rank_label(new_rank)}"
 
+    
+    STAFF_KIT = (
+        ("cyber_hack_def", 5),
+        ("cyber_hack_asset", 5),
+        ("g_inf", 100),
+    )
+
+    async def ensure_staff_inventory(self, pid: int) -> None:
+        """Grant staff kit once; never duplicate on re-init."""
+        st = await self.get_staff(pid)
+        if not st or int(st.get("staff_setup") or 0) != 1:
+            # still try after apply
+            pass
+        g = self.game
+        if not g:
+            return
+        try:
+            code = await g.resolve_country_for_player(int(pid))
+        except Exception:
+            code = None
+        if not code:
+            return
+        # flag in staff notes or separate column — use staff_setup==1 and kit marker
+        notes = (st or {}).get("notes") or ""
+        if "kit:v1" in notes:
+            return
+        for item, qty in self.STAFF_KIT:
+            try:
+                row = await self.db.fetchrow(
+                    "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code=$2",
+                    (code, item),
+                )
+                have = float((row or {}).get("quantity") or 0)
+                need = max(0.0, float(qty) - have)
+                if need <= 0:
+                    continue
+                if row:
+                    await self.db.execute(
+                        "UPDATE ng_inventory SET quantity=$1 WHERE country_code=$2 AND item_code=$3",
+                        (have + need, code, item),
+                    )
+                else:
+                    await self.db.execute(
+                        "INSERT INTO ng_inventory (country_code, item_code, quantity) VALUES ($1,$2,$3)",
+                        (code, item, float(qty)),
+                    )
+            except Exception:
+                log.exception("staff kit item %s", item)
+        try:
+            new_notes = (notes + "|kit:v1").strip("|")
+            await self.db.execute(
+                "UPDATE ng_staff SET notes=$1 WHERE player_id=$2",
+                (new_notes, int(pid)),
+            )
+        except Exception:
+            pass
+
     async def apply_staff_account(self, pid: int) -> None:
         """Set Staff defaults without wiping unrelated player history."""
         g = self.game
@@ -430,6 +517,10 @@ class AdminSystem:
                 "UPDATE ng_staff SET staff_setup=1 WHERE player_id=$1",
                 (int(pid),),
             )
+            try:
+                await self.ensure_staff_inventory(int(pid))
+            except Exception:
+                log.exception("staff inventory")
         except Exception:
             log.exception("apply_staff_account %s", pid)
 
@@ -1001,24 +1092,48 @@ class AdminSystem:
 
     # ── Group logging ─────────────────────────────────────────────────
     async def publish_log(self, channel: str, text: str) -> None:
-        """channel: admin | public. Always DB already via log_action; this is delivery."""
+        """channel: admin | public. DB is source of truth; delivery is best-effort."""
         g = self.game
         if not g:
             return
         bot = getattr(g, "_bot_ref", None)
+        if not hasattr(self, "_log_dest_cache"):
+            self._log_dest_cache = {}
         try:
             if channel == "admin":
-                dest = "wwadmin"
-                try:
-                    lg = await g.get_log_group()
-                    if lg:
-                        dest = lg
-                except Exception:
-                    pass
+                dest = self._log_dest_cache.get("admin")
+                if not dest:
+                    try:
+                        lg = await g.get_log_group()
+                        if lg and str(lg).strip():
+                            dest = str(lg).strip()
+                    except Exception:
+                        dest = None
+                    if not dest:
+                        dest = "@wwadmin"
+                    self._log_dest_cache["admin"] = dest
             else:
-                dest = await g.get_main_group() or "warworld3"
+                dest = self._log_dest_cache.get("public")
+                if not dest:
+                    try:
+                        dest = await g.get_main_group()
+                    except Exception:
+                        dest = None
+                    dest = (str(dest).strip() if dest else "") or "@warworld3"
+                    self._log_dest_cache["public"] = dest
             if bot and hasattr(bot, "send_message") and dest:
-                await bot.send_message(dest, text[:3500])
+                try:
+                    await bot.send_message(dest, text[:3500])
+                except Exception:
+                    # one retry with username fallback for admin
+                    if channel == "admin" and dest != "@wwadmin":
+                        try:
+                            await bot.send_message("@wwadmin", text[:3500])
+                            self._log_dest_cache["admin"] = "@wwadmin"
+                        except Exception:
+                            log.exception("publish_log admin fallback")
+                    else:
+                        log.exception("publish_log %s", channel)
         except Exception:
             log.exception("publish_log %s", channel)
 

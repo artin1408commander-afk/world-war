@@ -499,6 +499,35 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         return True
 
 
+    if data.startswith("ad:confirm:"):
+        tok = data.split(":", 2)[-1]
+        payload = adm.pop_confirm_token(pid, tok)
+        if not payload:
+            await out("❌ این تأیید منقضی شده یا قبلاً استفاده شده.")
+            return True
+        op = payload.get("op")
+        tid = int(payload.get("target"))
+        reason = payload.get("reason") or ""
+        try:
+            await adm.assert_country_scope(pid, tid)
+        except PermissionError as e:
+            await out(f"❌ {e}")
+            return True
+        try:
+            if op == "money":
+                msg = await adm.admin_money(pid, tid, payload.get("mode"), float(payload.get("amount") or 0))
+            elif op == "income":
+                msg = await adm.admin_set_income(pid, tid, float(payload.get("amount") or 0))
+            elif op == "hp":
+                msg = await adm.admin_set_hp(pid, tid, float(payload.get("hp") or 1))
+            else:
+                msg = "عملیات نامعتبر"
+            await adm.log_action(pid, f"confirm_{op}", tid, f"{reason}|{payload.get('before')}->{payload.get('after')}")
+        except Exception as e:
+            msg = f"❌ {e}"
+        await out(str(msg), _ik([[("👤 پروفایل", f"ad:pv:{tid}")], [("↩️", "ad:home")]]))
+        return True
+
     if data.startswith("ad:money:"):
         tid = int(data.split(":")[-1])
         if not await adm.check_perm(pid, "players.money"):
@@ -585,6 +614,14 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             await _set_pending(game, pid, "ad_owner_bc")
             await out("متن پیام همگانی به ادمین‌ها را بفرستید:", _ik([cancel_row()]))
             return True
+        if sub == "cm":
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_cm_assign")
+            await out(
+                "🌍 تخصیص Country Manager\nفرمت: <ID ادمین> <کد کشور>\nمثال: 123456 IR\nحذف: <ID> -",
+                _ik([cancel_row(), [("↩️", "ad:owner")]]),
+            )
+            return True
         if sub in ("search", "jail", "eco", "mod", "rank"):
             await out(
                 f"بخش {sub}: از سرچ بازیکن / لیست ادمین استفاده کنید.\n"
@@ -598,6 +635,11 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
 
 
 async def _show_player_admin(game, adm, admin_pid, tid, out):
+    try:
+        await adm.assert_country_scope(admin_pid, tid)
+    except PermissionError as e:
+        await out(f"❌ {e}", _ik([[("↩️", "ad:home")]]))
+        return
     p = await game.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (int(tid),))
     if not p:
         await out("بازیکن پیدا نشد.", _ik([[("↩️", "ad:home")]]))
@@ -782,6 +824,149 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         await _clear_pending(game, pid)
         await adm.log_action(pid, "staff_broadcast", 0, body[:200])
         await reply(message, f"✅ ارسال به {ok} ادمین.")
+        return True
+
+
+    if kind == "ad_tix_reply":
+        tid = int(st.get("ticket_id"))
+        try:
+            msg = await game.reply_ticket(tid, pid, text, is_admin=True)
+        except Exception as e:
+            await reply(message, f"❌ {e}")
+            return True
+        await _clear_pending(game, pid)
+        await adm.log_action(pid, "ticket_reply", tid, (text or "")[:120])
+        await reply(message, msg if isinstance(msg, str) else "✅ پاسخ ثبت شد.", ik([[("🎫", f"ad:tix:{tid}")]]))
+        try:
+            trow = await game.get_ticket(tid)
+            if trow and hasattr(bot, "send_message"):
+                await bot.send_message(int(trow["player_id"]), f"💬 پاسخ ادمین به تیکت #{tid}:\n{text}")
+        except Exception:
+            pass
+        return True
+
+    if kind == "ad_staff_warn":
+        tid = int(st.get("target"))
+        try:
+            msg = await adm.warn_staff(pid, tid, text)
+        except Exception as e:
+            await reply(message, f"❌ {e}")
+            return True
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("👤", f"ad:staff:{tid}")]]))
+        return True
+
+    if kind == "ad_cm_assign":
+        parts = (text or "").strip().split()
+        if len(parts) < 2:
+            await reply(message, "فرمت: ID کدکشور")
+            return True
+        try:
+            tid = int(parts[0].translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
+        except Exception:
+            await reply(message, "ID نامعتبر")
+            return True
+        code = parts[1].strip().upper()
+        try:
+            if code in ("-", "NONE", "NULL", "حذف"):
+                await game.db.execute("UPDATE ng_staff SET country_code=NULL WHERE player_id=$1", (tid,))
+                await adm.log_action(pid, "cm_clear", tid, "")
+                msg = f"✅ تخصیص کشور برای {tid} حذف شد."
+            else:
+                msg = await adm.set_staff_country(pid, tid, code)
+        except Exception as e:
+            await reply(message, f"❌ {e}")
+            return True
+        await _clear_pending(game, pid)
+        await reply(message, msg, ik([[("↩️", "ad:owner")]]))
+        return True
+
+    if kind == "ad_money":
+        tid = int(st.get("target"))
+        mode = st.get("mode") or "give"
+        raw = (text or "").replace(",", "").replace(" ", "").strip()
+        raw = raw.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amount = float(raw)
+        except Exception:
+            await reply(message, "عدد معتبر بفرستید.")
+            return True
+        if amount < 0:
+            await reply(message, "مبلغ منفی مجاز نیست.")
+            return True
+        await _set_pending(game, pid, "ad_money_reason", target=tid, mode=mode, amount=amount)
+        await reply(message, "دلیل این عملیات را بنویسید:")
+        return True
+
+    if kind == "ad_money_reason":
+        tid = int(st.get("target"))
+        mode = st.get("mode") or "give"
+        amount = float(st.get("amount") or 0)
+        reason = (text or "").strip()[:300] or "—"
+        try:
+            code = await game.resolve_country_for_player(tid)
+            row = await game.db.fetchrow("SELECT treasury FROM ng_countries WHERE country_code=$1", (code,)) if code else None
+            before = float((row or {}).get("treasury") or 0)
+        except Exception:
+            before = 0.0
+        after = before + amount if mode == "give" else (max(0.0, before - amount) if mode == "take" else amount)
+        tok = adm.create_confirm_token(pid, {"op": "money", "target": tid, "mode": mode, "amount": amount, "reason": reason, "before": before, "after": after})
+        await _clear_pending(game, pid)
+        await reply(message, f"⚠️ تأیید عملیات مالی\nبازیکن: {tid}\nعملیات: {mode}\nفعلی: {int(before):,}\nپیشنهادی: {int(after):,}\nدلیل: {reason}", ik([[("✅ تأیید", f"ad:confirm:{tok}"), ("❌ لغو", "ad:home")]]))
+        return True
+
+    if kind == "ad_income":
+        tid = int(st.get("target"))
+        raw = (text or "").replace(",", "").replace(" ", "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            amount = float(raw)
+        except Exception:
+            await reply(message, "عدد معتبر بفرستید.")
+            return True
+        await _set_pending(game, pid, "ad_income_reason", target=tid, amount=amount)
+        await reply(message, "دلیل تغییر درآمد را بنویسید:")
+        return True
+
+    if kind == "ad_income_reason":
+        tid = int(st.get("target"))
+        amount = float(st.get("amount") or 0)
+        reason = (text or "").strip()[:300] or "—"
+        try:
+            code = await game.resolve_country_for_player(tid)
+            row = await game.db.fetchrow("SELECT daily_income FROM ng_countries WHERE country_code=$1", (code,)) if code else None
+            before = float((row or {}).get("daily_income") or 0)
+        except Exception:
+            before = 0.0
+        tok = adm.create_confirm_token(pid, {"op": "income", "target": tid, "amount": amount, "reason": reason, "before": before, "after": amount})
+        await _clear_pending(game, pid)
+        await reply(message, f"⚠️ تأیید تغییر درآمد\nبازیکن: {tid}\nفعلی: {int(before):,}\nجدید: {int(amount):,}\nدلیل: {reason}", ik([[("✅ تأیید", f"ad:confirm:{tok}"), ("❌ لغو", "ad:home")]]))
+        return True
+
+    if kind == "ad_hp":
+        tid = int(st.get("target"))
+        raw = (text or "").replace(",", "").replace(" ", "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        try:
+            hp = float(raw)
+        except Exception:
+            await reply(message, "عدد معتبر بفرستید.")
+            return True
+        await _set_pending(game, pid, "ad_hp_reason", target=tid, hp=hp)
+        await reply(message, "دلیل تغییر HP را بنویسید:")
+        return True
+
+    if kind == "ad_hp_reason":
+        tid = int(st.get("target"))
+        hp = float(st.get("hp") or 1)
+        reason = (text or "").strip()[:300] or "—"
+        try:
+            code = await game.resolve_country_for_player(tid)
+            row = await game.db.fetchrow("SELECT hp FROM ng_countries WHERE country_code=$1", (code,)) if code else None
+            before = float((row or {}).get("hp") or 0)
+        except Exception:
+            before = 0.0
+        tok = adm.create_confirm_token(pid, {"op": "hp", "target": tid, "hp": hp, "reason": reason, "before": before, "after": hp})
+        await _clear_pending(game, pid)
+        await reply(message, f"⚠️ تأیید تغییر HP\nبازیکن: {tid}\nفعلی: {int(before)}\nجدید: {int(hp)}\nدلیل: {reason}", ik([[("✅ تأیید", f"ad:confirm:{tok}"), ("❌ لغو", "ad:home")]]))
         return True
 
     return False
