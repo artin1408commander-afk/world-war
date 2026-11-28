@@ -82,6 +82,25 @@ class Game:
             await self.alliance_groups.ensure_schema()
         except Exception:
             log.exception("alliance group schema")
+        # Staff/admin system must be ready before any /admin /aduty command
+        try:
+            self.admin_sys = AdminSystem(self.db, self)
+            await self.admin_sys.ensure_schema()
+            try:
+                await self.admin_sys.restore_duty_sessions()
+            except Exception:
+                log.exception("restore duty on boot")
+            try:
+                await self.admin_sys.sweep_expired_jails()
+            except Exception:
+                log.exception("jail sweep on boot")
+            log.info("admin_sys ready")
+        except Exception:
+            log.exception("admin_sys bootstrap")
+            try:
+                self.admin_sys = AdminSystem(self.db, self)
+            except Exception:
+                self.admin_sys = None
         meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")
         now = datetime.now(timezone.utc).isoformat()
         if not meta:

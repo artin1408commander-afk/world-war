@@ -12,19 +12,57 @@ def _ik(rows):
     return ik(rows)
 
 
+async def _ensure_admin_sys(game):
+    """Lazy-init admin_sys if bootstrap missed it."""
+    adm = getattr(game, "admin_sys", None)
+    if adm is not None:
+        return adm
+    try:
+        from modules.ng.admin_system import AdminSystem
+        game.admin_sys = AdminSystem(game.db, game)
+        await game.admin_sys.ensure_schema()
+        return game.admin_sys
+    except Exception:
+        log.exception("lazy admin_sys init")
+        return None
+
+
 async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> bool:
     """Return True if handled."""
     t = (text or "").strip()
-    low = t.lower()
-    if low not in ("/admin", "/aduty", "admin", "aduty"):
+    low = t.lower().lstrip("/")
+    # accept /admin /aduty admin aduty with optional @bot suffix
+    base = low.split("@")[0].strip()
+    if base not in ("admin", "aduty"):
         return False
-    adm = getattr(game, "admin_sys", None)
+    adm = await _ensure_admin_sys(game)
     if not adm:
-        await reply(message, "سیستم ادمین هنوز آماده نیست.")
+        await reply(message, "❌ سیستم ادمین در دسترس نیست. چند لحظه بعد دوباره /aduty را بزنید.")
         return True
+    # Creator/primary owner always has access even without staff row
     rank = await adm.get_rank(pid)
+    is_creator = bool(getattr(game, "is_primary_owner", lambda x: False)(pid))
+    if not rank and is_creator:
+        rank = "creator"
+        # ensure staff row exists for duty tracking
+        try:
+            await adm.add_staff(pid, pid, "creator")
+        except Exception:
+            try:
+                now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+                await game.db.execute(
+                    """
+                    INSERT INTO ng_staff (player_id, rank, joined_at, duty_status, active, staff_setup)
+                    VALUES ($1,'creator',$2,'off',1,0)
+                    ON CONFLICT (player_id) DO UPDATE SET rank='creator', active=1
+                    """,
+                    (int(pid), now),
+                )
+            except Exception:
+                log.exception("ensure creator staff row")
+        rank = "creator"
     if not rank:
-        await reply(message, "❌ شما عضو تیم مدیریت نیستید.")
+        await reply(message, "❌ شما عضو تیم مدیریت نیستید.\nاگر Creator هستید، OWNER_ID را در تنظیمات بررسی کنید.")
         return True
     try:
         msg, newly = await adm.go_on_duty(pid)
@@ -37,9 +75,11 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
         return True
     body = msg + "\n\n" + await adm.duty_status_text(pid) + "\n\nپنل مدیریت:"
     rows = adm.main_panel_rows(rank)
+    # Creator: emphasize owner panel entry
+    if rank == "creator" or is_creator:
+        body += "\n\n👑 برای مدیریت تیم: دکمه «پنل مالک»"
     await reply(message, body, _ik(rows))
     if newly:
-        # announce to main group
         try:
             name = None
             p = await game.db.fetchrow("SELECT display_name, username FROM ng_players WHERE player_id=$1", (int(pid),))
@@ -60,7 +100,7 @@ async def handle_admin_text(game, bot, message, pid, text, reply, out=None) -> b
 async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=None) -> bool:
     if not data.startswith("ad:"):
         return False
-    adm = getattr(game, "admin_sys", None)
+    adm = await _ensure_admin_sys(game)
     if not adm:
         await out("❌ سیستم ادمین آماده نیست.")
         return True
@@ -499,6 +539,29 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         return True
 
 
+
+    if data.startswith("ad:addrank:"):
+        # ad:addrank:{tid}:{rank}
+        parts = data.split(":")
+        if len(parts) < 4:
+            await out("داده نامعتبر")
+            return True
+        tid = int(parts[2])
+        rank = parts[3]
+        from bot.ng_ui import _set_pending
+        # show confirm
+        p = await game.db.fetchrow("SELECT display_name, username FROM ng_players WHERE player_id=$1", (tid,))
+        name = (p or {}).get("display_name") or (p or {}).get("username") or str(tid)
+        tok = adm.create_confirm_token(pid, {"op": "add_staff", "target": tid, "rank": rank, "name": name})
+        await out(
+            f"⚠️ تأیید افزودن ادمین\n"
+            f"نام: {name}\nID: {tid}\nرنک: {rank_label(rank)}\n\nتأیید می‌کنید؟",
+            _ik([
+                [("✅ تأیید", f"ad:confirm:{tok}"), ("❌ لغو", "ad:owner")],
+            ]),
+        )
+        return True
+
     if data.startswith("ad:confirm:"):
         tok = data.split(":", 2)[-1]
         payload = adm.pop_confirm_token(pid, tok)
@@ -520,6 +583,16 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
                 msg = await adm.admin_set_income(pid, tid, float(payload.get("amount") or 0))
             elif op == "hp":
                 msg = await adm.admin_set_hp(pid, tid, float(payload.get("hp") or 1))
+            elif op == "add_staff":
+                msg = await adm.add_staff(pid, tid, payload.get("rank") or "helper")
+                try:
+                    if hasattr(bot, "send_message"):
+                        await bot.send_message(
+                            int(tid),
+                            f"شما با رنک {rank_label(payload.get('rank') or 'helper')} به تیم مدیریت WORLD WAR اضافه شدید.\nبا /aduty وارد پنل شوید.",
+                        )
+                except Exception:
+                    pass
             else:
                 msg = "عملیات نامعتبر"
             await adm.log_action(pid, f"confirm_{op}", tid, f"{reason}|{payload.get('before')}->{payload.get('after')}")
@@ -605,9 +678,16 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             from bot.ng_ui import _set_pending, cancel_row
             await _set_pending(game, pid, "ad_owner_add")
             await out(
-                "افزودن ادمین:\nابتدا ID عددی بازیکن را بفرستید.",
-                _ik([cancel_row(), [("↩️", "ad:owner")]]),
+                "➕ افزودن ادمین\n━━━━━━━━━━━━\n"
+                "شناسه عددی (Bale ID) بازیکن را بفرستید.\n"
+                "مثال: 123456789",
+                _ik([cancel_row(), [("↩️ پنل مالک", "ad:owner")]]),
             )
+            return True
+        if sub == "remove":
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_owner_remove")
+            await out("ID ادمینی که باید حذف شود را بفرستید:", _ik([cancel_row(), [("↩️", "ad:owner")]]))
             return True
         if sub == "bc":
             from bot.ng_ui import _set_pending, cancel_row
@@ -689,7 +769,7 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
     if not kind.startswith("ad_"):
         return False
     from bot.ng_ui import _clear_pending, _set_pending, cancel_row, ik
-    adm = getattr(game, "admin_sys", None)
+    adm = await _ensure_admin_sys(game)
     if not adm:
         await _clear_pending(game, pid)
         await reply(message, "سیستم ادمین آماده نیست.")
@@ -785,26 +865,43 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         except Exception:
             await reply(message, "ID عددی معتبر بفرستید.")
             return True
-        await _set_pending(game, pid, "ad_owner_add_rank", target=tid)
-        ranks = " / ".join(RANK_ORDER)
-        await reply(message, f"رنک برای `{tid}` را با کلید انگلیسی بفرستید:\n{ranks}")
+        await _clear_pending(game, pid)
+        p = await game.db.fetchrow("SELECT display_name, username, player_id FROM ng_players WHERE player_id=$1", (tid,))
+        name = (p or {}).get("display_name") or (p or {}).get("username") or "(هنوز در بازی ثبت نشده)"
+        note = "" if p else "\n⚠️ این ID هنوز در ng_players نیست؛ با افزودن، ردیف staff ساخته می‌شود."
+        # rank buttons
+        rank_rows = []
+        row = []
+        for r in RANK_ORDER:
+            if r == "creator":
+                continue
+            row.append((rank_label(r)[:18], f"ad:addrank:{tid}:{r}"))
+            if len(row) == 2:
+                rank_rows.append(row)
+                row = []
+        if row:
+            rank_rows.append(row)
+        rank_rows.append([("↩️ پنل مالک", "ad:owner")])
+        await reply(
+            message,
+            f"بازیکن: {name}\nID: {tid}{note}\n\nرنک را انتخاب کنید:",
+            ik(rank_rows),
+        )
         return True
 
-    if kind == "ad_owner_add_rank":
-        tid = int(st.get("target"))
-        rank = (text or "").strip().lower()
+    if kind == "ad_owner_remove":
+        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
         try:
-            msg = await adm.add_staff(pid, tid, rank)
-        except Exception as e:
-            await reply(message, f"❌ {e}")
+            tid = int(raw.replace(" ", "").replace(",", ""))
+        except Exception:
+            await reply(message, "ID عددی معتبر بفرستید.")
             return True
+        try:
+            msg = await adm.remove_staff(pid, tid)
+        except Exception as e:
+            msg = f"❌ {e}"
         await _clear_pending(game, pid)
         await reply(message, msg, ik([[("📋 لیست", "ad:owner:list")], [("↩️", "ad:owner")]]))
-        try:
-            if hasattr(bot, "send_message"):
-                await bot.send_message(int(tid), f"شما با رنک {rank_label(rank)} به تیم مدیریت WORLD WAR اضافه شدید.\nبا /admin وارد Duty شوید.")
-        except Exception:
-            pass
         return True
 
     if kind == "ad_owner_bc":

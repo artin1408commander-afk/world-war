@@ -815,7 +815,15 @@ def register_handlers(bot, app_ctx: dict):
                     await reply(message, "❌ خطا در برداشت")
                 return
 
-            if text in ("/admin", "/owner", "/panel", BTN_OWNER, v4ui.BTN_OWNER):
+            
+            # Staff duty panel (/admin /aduty) — must run even if admin_sys was late-init
+            try:
+                if await staff_panel.handle_admin_text(game, bot, message, pid, text, reply):
+                    return
+            except Exception:
+                log.exception("staff admin text early")
+
+            if text in ("/owner", "/panel", BTN_OWNER, v4ui.BTN_OWNER):
                 if not owner:
                     await reply(message, "❌ دسترسی مجاز نیست.")
                     return

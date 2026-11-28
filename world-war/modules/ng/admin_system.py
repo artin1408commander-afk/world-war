@@ -347,8 +347,10 @@ class AdminSystem:
         rank = str(rank).lower().strip()
         if rank not in RANK_FA:
             raise ValueError("رنک نامعتبر است.")
-        if not await self.check_perm(actor, "staff.manage") and not (
-            self.game and self.game.is_primary_owner(actor)
+        if not (
+            await self.check_perm(actor, "staff.manage")
+            or (self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor))
+            or (self.game and getattr(self.game, "is_owner", lambda x: False)(actor))
         ):
             raise PermissionError("فقط Creator")
         now = iso()
@@ -1272,9 +1274,9 @@ class AdminSystem:
 
     def owner_panel_rows(self) -> list[list[tuple[str, str]]]:
         return [
-            [("➕ افزودن ادمین", "ad:owner:add"), ("📋 لیست ادمین‌ها", "ad:owner:list")],
-            [("🔎 جستجوی ادمین", "ad:owner:search"), ("📨 پیام به ادمین‌ها", "ad:owner:bc")],
-            [("🔒 مدیریت Jail", "ad:owner:jail"), ("💰 اقتصاد بازیکن", "ad:owner:eco")],
-            [("❤️ HP / بن", "ad:owner:mod"), ("🎖 تغییر رنک", "ad:owner:rank")],
-            [("↩️ پنل Duty", "ad:home")],
+            [("➕ افزودن ادمین", "ad:owner:add"), ("➖ حذف ادمین", "ad:owner:remove")],
+            [("📋 لیست ادمین‌ها", "ad:owner:list"), ("🔎 جستجوی ادمین", "ad:owner:search")],
+            [("📨 پیام به ادمین‌ها", "ad:owner:bc"), ("🌍 Country Manager", "ad:owner:cm")],
+            [("🔒 Jail", "ad:psearch"), ("👤 سرچ بازیکن", "ad:psearch")],
+            [("↩️ پنل اصلی ادمین", "ad:home")],
         ]
