@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from database.interface import Database
 from modules.ng.catalog import CATALOG, CAT_FA
+from modules.ng.admin_system import AdminSystem, rank_label, has_perm, parse_jail_duration, RANK_FA, RANK_ORDER
 from modules.ng import equipment as eq
 from modules.ng.legendary import LegendaryService, LegendaryError
 from modules.ng.alliances import AllianceService, AllianceError, create_cost, DESTROY_WAIT_SEC
@@ -493,6 +494,12 @@ class Game:
         return await self.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (pid,))
 
     async def assert_not_banned(self, pid: int) -> None:
+        # Jail blocks all gameplay (separate from ban)
+        try:
+            if getattr(self, "admin_sys", None):
+                await self.admin_sys.assert_not_jailed(int(pid))
+        except PermissionError as e:
+            raise GameError(str(e))
         ban = await self.get_ban_info(pid)
         if ban:
             raise GameError("BANNED")
@@ -3802,6 +3809,16 @@ class Game:
     async def find_ban_by_code(self, code: str) -> dict | None:
         """Lookup ban details by ban code (active or historical)."""
         await self.ensure_ban_ticket_schema()
+        try:
+            self.admin_sys = AdminSystem(self.db, self)
+            await self.admin_sys.ensure_schema()
+            try:
+                await self.admin_sys.sweep_expired_jails()
+            except Exception:
+                log.exception("jail sweep")
+        except Exception:
+            log.exception("admin_sys init")
+            self.admin_sys = AdminSystem(self.db, self)
         code = str(code or "").strip().lstrip("#")
         if not code:
             return None

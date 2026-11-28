@@ -17,6 +17,7 @@ from bale import (
 from modules.ng.catalog import CATALOG, CAT_FA, items_in_category
 from modules.ng.guide import guide_menu_rows, guide_page, GUIDE_SECTIONS
 from modules.ng.game import GameError
+from bot import admin_panel as staff_panel
 from modules.ng.alliances import AllianceError, create_cost, RENAME_COST
 from modules.ng.control import ControlError
 from modules.ng.hacker import HackerError, HACKER_CODE, HACKER_NAME_FA, ALLOWED_OWNER_ID
@@ -857,6 +858,12 @@ def register_handlers(bot, app_ctx: dict):
             st = await _get_pending(game, pid)
             if st:
                 kind = st.get("kind")
+                try:
+                    if kind and str(kind).startswith("ad_"):
+                        if await staff_panel.handle_admin_pending(game, bot, message, pid, text, st, reply):
+                            return
+                except Exception:
+                    log.exception("staff pending")
                 if kind == "hacker_statement":
                     await _clear_pending(game, pid)
                     await reply(message, "بیانیه ویژه هکری حذف شده؛ از بیانیه عادی کشور استفاده کنید.", main_kb(owner))
@@ -1919,6 +1926,14 @@ def register_handlers(bot, app_ctx: dict):
                 return
 
             # ---- main menu ----
+            
+            # Staff duty commands
+            try:
+                if await staff_panel.handle_admin_text(game, bot, message, pid, text, reply):
+                    return
+            except Exception:
+                log.exception("staff admin text")
+
             if text in ("/start", "شروع", "منو", "menu") or text.startswith("/start"):
                 try:
                     await game.record_start(pid)
@@ -3836,6 +3851,22 @@ def register_handlers(bot, app_ctx: dict):
                     force_new=True,
                 )
                 return
+
+            
+            if data.startswith("ad:"):
+                try:
+                    if hasattr(cq, "answer"):
+                        await cq.answer(text="…", show_alert=False)
+                except Exception:
+                    pass
+                try:
+                    handled = await staff_panel.handle_admin_callback(game, bot, cq, pid, data, out)
+                    if handled:
+                        return
+                except Exception:
+                    log.exception("staff admin callback")
+                    await out("❌ خطا در پنل ادمین.")
+                    return
 
             if data == "ng:omassdeduct":
                 try:
