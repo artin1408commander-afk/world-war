@@ -1179,6 +1179,7 @@ def register_handlers(bot, app_ctx: dict):
                         msg = await game.submit_statement(code, pid, text)
                     except GameError as e:
                         msg = f"❌ {e}"
+                    # Never route statement body into law flow
                     await reply(message, msg, main_kb(owner))
                     return
                 if kind == "aid_oil_amount":
@@ -2273,8 +2274,9 @@ def register_handlers(bot, app_ctx: dict):
                 if not code:
                     await reply(message, "هنوز کشوری نداری — از «🗺 انتخاب کشور» شروع کن.", main_kb(owner))
                     return
-                _pending[pid] = {"kind": "statement"}
-                await reply(message, "متن بیانیه رسمی را بنویسید و ارسال کنید:", main_kb(owner))
+                await _clear_pending(game, pid)
+                await _set_pending(game, pid, "statement")
+                await reply(message, "📢 متن بیانیه رسمی را بنویسید و ارسال کنید:\n(این متن به‌عنوان قانون ثبت نمی‌شود)", ik([cancel_row()]))
                 return
 
             if text == BTN_WORLD:
@@ -2736,6 +2738,21 @@ def register_handlers(bot, app_ctx: dict):
                 if not owner and not await require_membership(pid, cq, True):
                     return
 
+            # ---- statement vs law (must not cross) ----
+            if data in ("ng:stmt:new", "ng:more:stmt", "ng:statement"):
+                if not code:
+                    await out("هنوز کشوری نداری — از «🗺 انتخاب کشور» شروع کن.")
+                    return
+                await _clear_pending(game, pid)
+                await _set_pending(game, pid, "statement")
+                await out(
+                    "📢 بیانیه رسمی\n━━━━━━━━━━━━\n"
+                    "متن بیانیه را بنویسید.\n"
+                    "⚠️ به‌عنوان قانون ثبت نمی‌شود.\nبرای لغو: لغو",
+                    ik([cancel_row()]),
+                )
+                return
+
             # ---- cooldown owner controls (early, high priority) ----
             if data == "ng:ocdstd" or data == "ng:ocd:30" or data == "ng:ocd30":
                 if not owner:
@@ -3000,8 +3017,15 @@ def register_handlers(bot, app_ctx: dict):
                     return
                 if key == "stmt":
                     nav_push(pid, "stmt")
-                    _pending[pid] = {"kind": "statement"}
-                    await out("📜 متن بیانیه را بنویسید (لینک مجاز نیست). برای لغو: لغو", ik([cancel_row()]))
+                    await _clear_pending(game, pid)
+                    await _set_pending(game, pid, "statement")
+                    await out(
+                        "📢 بیانیه رسمی\n━━━━━━━━━━━━\n"
+                        "متن بیانیه را بنویسید.\n"
+                        "⚠️ این مسیر فقط برای بیانیه است و قانون ثبت نمی‌کند.\n"
+                        "برای لغو: لغو",
+                        ik([cancel_row()]),
+                    )
                     return
                 if key == "report":
                     nav_push(pid, "report")
@@ -6185,8 +6209,14 @@ def register_handlers(bot, app_ctx: dict):
                 await out("📜 تصویب قوانین\nهر کشور حداکثر ۳ قانون در روز. با ثبت هر قانون ۵٬۰۰۰٬۰۰۰ به خزانه اضافه می‌شود (جدا از درآمد روزانه).", ik(rows))
                 return
             if data == "ng:lawnew":
-                _pending[pid] = {"kind": "law_title"}
-                await out("عنوان قانون را بنویسید:", ik([cancel_row()]))
+                await _clear_pending(game, pid)
+                await _set_pending(game, pid, "law_title")
+                await out(
+                    "📋 قانون جدید\n━━━━━━━━━━━━\n"
+                    "عنوان قانون را بنویسید:\n"
+                    "⚠️ این مسیر فقط برای قانون است نه بیانیه.",
+                    ik([cancel_row()]),
+                )
                 return
             if data == "ng:lawmine":
                 if not code:

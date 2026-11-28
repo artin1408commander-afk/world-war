@@ -112,7 +112,8 @@ def industry_menu_rows() -> list:
 
 def docs_menu_rows() -> list:
     return [
-        [("📜 بیانیه", "ng:more:stmt"), ("📋 قوانین کشور", "ng:ctrl:laws")],
+        [("📢 بیانیه رسمی", "ng:stmt:new")],
+        [("📋 قوانین کشور", "ng:ctrl:laws")],
         [("پیمان NPT", "ng:more:npt")],
         [("🔙 بازگشت", "ng:v4:more:hub"), ("🏠 خانه", "ng:home")],
     ]
