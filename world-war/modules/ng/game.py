@@ -5465,18 +5465,27 @@ class Game:
         return str(self.group_id or "").strip()
 
     async def get_log_group(self) -> str:
-        """Dedicated log group. Empty means logs fall back to main group."""
+        """Dedicated ADMIN log group only. Never falls back to main/public group.
+
+        Returns empty string if unset — callers must use @wwadmin default.
+        """
         if self.log_group_id and str(self.log_group_id).strip():
-            return str(self.log_group_id).strip()
+            lg = str(self.log_group_id).strip()
+            main = str(self.group_id or "").strip()
+            # refuse if misconfigured to main group
+            if lg and lg != main and "warworld3" not in lg.lower().replace("@", ""):
+                return lg
+            return ""
         try:
             meta = await self.db.fetchrow(
-                "SELECT log_group_id, main_group_id FROM world_meta WHERE id=1"
+                "SELECT log_group_id FROM world_meta WHERE id=1"
             )
-            if meta:
-                lg = meta.get("log_group_id") or meta.get("main_group_id")
-                if lg is not None and str(lg).strip():
-                    self.log_group_id = str(lg).strip()
-                    return self.log_group_id
+            if meta and meta.get("log_group_id") is not None and str(meta.get("log_group_id")).strip():
+                lg = str(meta.get("log_group_id")).strip()
+                main = str(self.group_id or "").strip()
+                if lg and lg != main and "warworld3" not in lg.lower().replace("@", ""):
+                    self.log_group_id = lg
+                    return lg
         except Exception:
             log.exception("get_log_group")
         return ""

@@ -1094,25 +1094,51 @@ class AdminSystem:
 
     # ── Group logging ─────────────────────────────────────────────────
     async def publish_log(self, channel: str, text: str) -> None:
-        """channel: admin | public. DB is source of truth; delivery is best-effort."""
+        """channel: admin | public. DB is source of truth; delivery is best-effort.
+
+        Admin logs ALWAYS go to @wwadmin (never the main public game group).
+        Public logs go to the main game group (@warworld3).
+        """
         g = self.game
         if not g:
             return
         bot = getattr(g, "_bot_ref", None)
         if not hasattr(self, "_log_dest_cache"):
             self._log_dest_cache = {}
+        ADMIN_DEST = "@wwadmin"
         try:
             if channel == "admin":
+                # Never use main group. Prefer explicit admin log group only if
+                # it is set AND is not the same as the public main group.
                 dest = self._log_dest_cache.get("admin")
                 if not dest:
+                    dest = ADMIN_DEST
                     try:
-                        lg = await g.get_log_group()
-                        if lg and str(lg).strip():
-                            dest = str(lg).strip()
+                        main = str(await g.get_main_group() or "").strip()
                     except Exception:
-                        dest = None
-                    if not dest:
-                        dest = "@wwadmin"
+                        main = ""
+                    try:
+                        # strict: only log_group_id, no fallback to main_group_id
+                        lg = ""
+                        if getattr(g, "log_group_id", None):
+                            lg = str(g.log_group_id).strip()
+                        if not lg and hasattr(g, "db"):
+                            meta = await g.db.fetchrow(
+                                "SELECT log_group_id FROM world_meta WHERE id=1"
+                            )
+                            if meta and meta.get("log_group_id"):
+                                lg = str(meta.get("log_group_id")).strip()
+                        if lg and lg != main and "warworld3" not in lg.lower().replace("@", ""):
+                            dest = lg if lg.startswith("@") or lg.lstrip("-").isdigit() else lg
+                    except Exception:
+                        dest = ADMIN_DEST
+                    # Final guard: never equal to main group
+                    try:
+                        main = str(await g.get_main_group() or "").strip()
+                    except Exception:
+                        main = ""
+                    if not dest or dest == main or dest in ("@warworld3", "warworld3"):
+                        dest = ADMIN_DEST
                     self._log_dest_cache["admin"] = dest
             else:
                 dest = self._log_dest_cache.get("public")
@@ -1127,15 +1153,14 @@ class AdminSystem:
                 try:
                     await bot.send_message(dest, text[:3500])
                 except Exception:
-                    # one retry with username fallback for admin
-                    if channel == "admin" and dest != "@wwadmin":
+                    if channel == "admin" and dest != ADMIN_DEST:
                         try:
-                            await bot.send_message("@wwadmin", text[:3500])
-                            self._log_dest_cache["admin"] = "@wwadmin"
+                            await bot.send_message(ADMIN_DEST, text[:3500])
+                            self._log_dest_cache["admin"] = ADMIN_DEST
                         except Exception:
                             log.exception("publish_log admin fallback")
                     else:
-                        log.exception("publish_log %s", channel)
+                        log.exception("publish_log %s dest=%s", channel, dest)
         except Exception:
             log.exception("publish_log %s", channel)
 
