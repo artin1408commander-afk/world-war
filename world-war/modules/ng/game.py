@@ -91,6 +91,11 @@ class Game:
             except Exception:
                 log.exception("restore duty on boot")
             try:
+                nfix = await self.admin_sys.sync_all_staff_countries()
+                log.info("staff countries synced fixed=%s", nfix)
+            except Exception:
+                log.exception("sync staff countries on boot")
+            try:
                 await self.admin_sys.sweep_expired_jails()
             except Exception:
                 log.exception("jail sweep on boot")

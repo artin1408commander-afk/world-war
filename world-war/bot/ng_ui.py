@@ -6011,7 +6011,7 @@ def register_handlers(bot, app_ctx: dict):
                         if tclosed and hasattr(bot, "send_message"):
                             await bot.send_message(
                                 int(tclosed["player_id"]),
-                                f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.",
+                                f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.\nبرای رفتن به منو اصلی حتما /start بزنید",
                                 components=banned_kb(),
                             )
                     except Exception:
