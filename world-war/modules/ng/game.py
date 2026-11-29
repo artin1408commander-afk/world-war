@@ -4070,7 +4070,11 @@ class Game:
     ) -> str:
         if not self.is_owner(actor):
             raise GameError("مجاز نیستید")
-        await self.ensure_ban_ticket_schema()
+        if getattr(self, "admin_sys", None):
+            try:
+                await self.admin_sys.seed_staff_countries()
+            except Exception:
+                pass
         target = int(target)
         actor = int(actor)
         reason = (reason or "").strip() or "نقض قوانین"
@@ -8734,9 +8738,14 @@ class Game:
         )
 
     async def admin_assign_country(self, actor: int, target_id: int, country_code: str) -> str:
-        """Owner assigns any free country to a player. Works in hardcore; clears locks."""
+        """Owner assigns any free/staff country to a player. Works in hardcore; clears locks."""
         if not self.is_owner(int(actor)):
             raise GameError("فقط مالک")
+        if getattr(self, "admin_sys", None):
+            try:
+                await self.admin_sys.seed_staff_countries()
+            except Exception:
+                log.exception("seed staff in admin_assign_country")
         target_id = int(target_id)
         code_in = str(country_code or "").strip().upper()
         if not code_in:
@@ -8751,8 +8760,15 @@ class Game:
             raise GameError(f"کشور «{code_in}» یافت نشد")
         code = str(c["country_code"])
         owner = c.get("owner_player_id")
+        et = str(c.get("entity_type") or "country")
         if owner is not None and str(owner).strip() != "" and int(owner) != target_id:
-            raise GameError(f"این کشور الان بازیکن دیگری دارد (id={owner})")
+            if et == "staff_hidden":
+                await self.db.execute(
+                    "UPDATE ng_countries SET owner_player_id=NULL WHERE country_code=$1",
+                    (code,),
+                )
+            else:
+                raise GameError(f"این کشور الان بازیکن دیگری دارد (id={owner})")
         # free any other country still bound to this player
         live = None
         try:
@@ -8879,19 +8895,43 @@ class Game:
         await self.admin_log(int(actor), "force_country", f"{target_pid}->{code}")
         return f"✅ کشور {code} برای بازیکن {target_pid} تنظیم شد."
 
-    async def list_free_countries_for_assign(self, page: int = 0, page_size: int = 20):
-        """Countries with no owner (including previously destroyed free ones)."""
+    async def list_free_countries_for_assign(
+        self, page: int = 0, page_size: int = 20, *, include_staff: bool = False
+    ):
+        """Countries available for owner assign. Staff codes included when include_staff."""
         page = max(0, int(page))
         page_size = max(5, min(30, int(page_size)))
-        rows = await self.db.fetch(
-            """
-            SELECT country_code, name_fa, flag, entity_type, is_destroyed, hp, max_hp
-            FROM ng_countries
-            WHERE owner_player_id IS NULL
-              AND COALESCE(entity_type, 'country') <> 'staff_hidden'
-            ORDER BY name_fa
-            """
-        )
+        # ensure staff countries exist for owner lists
+        if include_staff and getattr(self, "admin_sys", None):
+            try:
+                await self.admin_sys.seed_staff_countries()
+            except Exception:
+                log.exception("seed staff for assign list")
+        if include_staff:
+            rows = await self.db.fetch(
+                """
+                SELECT country_code, name_fa, flag, entity_type, is_destroyed, hp, max_hp, owner_player_id
+                FROM ng_countries
+                WHERE COALESCE(is_destroyed,0)=0
+                  AND (
+                    owner_player_id IS NULL
+                    OR COALESCE(entity_type,'country') = 'staff_hidden'
+                  )
+                ORDER BY
+                  CASE WHEN COALESCE(entity_type,'country')='staff_hidden' THEN 0 ELSE 1 END,
+                  name_fa
+                """
+            )
+        else:
+            rows = await self.db.fetch(
+                """
+                SELECT country_code, name_fa, flag, entity_type, is_destroyed, hp, max_hp, owner_player_id
+                FROM ng_countries
+                WHERE owner_player_id IS NULL
+                  AND COALESCE(entity_type, 'country') <> 'staff_hidden'
+                ORDER BY name_fa
+                """
+            )
         free = []
         for r in (rows or []):
             code = str(r.get("country_code") or "").upper()

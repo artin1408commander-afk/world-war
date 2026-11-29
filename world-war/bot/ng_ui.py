@@ -1953,6 +1953,51 @@ def register_handlers(bot, app_ctx: dict):
                         )
                     return
 
+                if kind == "owner_set_country":
+                    tid = int(st.get("target") or 0)
+                    code = (text or "").strip().upper()
+                    await _clear_pending(game, pid)
+                    if not tid or not code:
+                        await reply(message, "❌ کد کشور نامعتبر.", main_kb(owner))
+                        return
+                    try:
+                        # ensure staff countries exist
+                        if getattr(game, "admin_sys", None):
+                            await game.admin_sys.seed_staff_countries()
+                        msg = await game.admin_assign_country(pid, tid, code)
+                    except GameError as e:
+                        msg = f"❌ {e}"
+                    except Exception as e:
+                        log.exception("owner_set_country text")
+                        msg = f"❌ {e}"
+                    await reply(
+                        message,
+                        msg,
+                        ik([[("👤 پروفایل", f"ng:ou:{tid}")], [("🏠 خانه", "ng:home")]]),
+                    )
+                    return
+
+                if kind == "ad_force_country":
+                    # fallback if staff_panel path missed
+                    parts = (text or "").strip().split()
+                    await _clear_pending(game, pid)
+                    if len(parts) < 2:
+                        await reply(message, "فرمت: <آیدی/@یوزرنیم> <کد کشور>", main_kb(owner))
+                        return
+                    try:
+                        tid = await game.resolve_player_id(parts[0])
+                        code = parts[1].upper()
+                        if getattr(game, "admin_sys", None):
+                            await game.admin_sys.seed_staff_countries()
+                        if not tid:
+                            msg = "بازیکن پیدا نشد."
+                        else:
+                            msg = await game.owner_force_country(pid, int(tid), code)
+                    except Exception as e:
+                        msg = f"❌ {e}"
+                    await reply(message, msg, main_kb(owner))
+                    return
+
                 # Unknown pending step — do not swallow input silently
                 await _clear_pending(game, pid)
                 await reply(
@@ -5561,9 +5606,12 @@ def register_handlers(bot, app_ctx: dict):
                     except Exception:
                         await out("❌ شناسه نامعتبر", force_new=True)
                         return
-                    _pending[pid] = {"kind": "owner_set_country", "target": tid}
+                    await _clear_pending(game, pid)
+                    await _set_pending(game, pid, "owner_set_country", target=tid)
                     await out(
-                        f"کد کشور را بفرستید برای بازیکن {tid} (مثال: IR یا US):",
+                        f"🏳️ کد کشور را برای بازیکن {tid} بفرستید.\n"
+                        f"مثال: IR یا US\n"
+                        f"کدهای استاف: HELPER | MSTAFF | ASTAFF | COSTAFF",
                         ik([[("👤 انصراف", f"ng:ou:{tid}")]]),
                         force_new=True,
                     )
@@ -5626,7 +5674,7 @@ def register_handlers(bot, app_ctx: dict):
                 if len(parts) >= 4 and str(parts[3]).isdigit():
                     page = int(parts[3])
                 try:
-                    countries, total = await game.list_free_countries_for_assign(page=page, page_size=12)
+                    countries, total = await game.list_free_countries_for_assign(page=page, page_size=12, include_staff=True)
                     codes = [str(c["country_code"]).upper() for c in countries]
                     # store full page codes under owner pid for index callbacks
                     base = page * 12
