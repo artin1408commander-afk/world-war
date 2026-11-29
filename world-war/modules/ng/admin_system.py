@@ -551,77 +551,29 @@ class AdminSystem:
 
 
 
-    async def _free_player_normal_country(self, pid: int, *, keep_codes: set[str] | None = None) -> None:
-        """Detach player from any non-staff (or wrong staff) country and free ownership."""
-        keep = {c.upper() for c in (keep_codes or set())}
-        g = self.game
-        pid = int(pid)
-        # countries owned by this player
-        try:
-            owned = await self.db.fetch(
-                "SELECT country_code, entity_type FROM ng_countries WHERE owner_player_id=$1",
-                (pid,),
+
+    STAFF_CODES = ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
+
+    async def seed_staff_countries(self) -> None:
+        """Create real hidden staff countries (codes fixed) if missing."""
+        for code, meta in STAFF_COUNTRY_META.items():
+            name_fa, flag = meta
+            row = await self.db.fetchrow(
+                "SELECT country_code FROM ng_countries WHERE country_code=$1", (code,)
             )
-        except Exception:
-            owned = []
-        for r in owned or []:
-            code = str(r.get("country_code") or "").upper()
-            et = str(r.get("entity_type") or "country")
-            if code in keep and et == "staff_hidden":
+            if row:
+                try:
+                    await self.db.execute(
+                        """
+                        UPDATE ng_countries
+                        SET entity_type='staff_hidden', name_fa=$1, flag=$2, is_destroyed=0
+                        WHERE country_code=$3
+                        """,
+                        (name_fa, flag, code),
+                    )
+                except Exception:
+                    log.exception("seed update %s", code)
                 continue
-            # free normal or wrong country
-            try:
-                await self.db.execute(
-                    """
-                    UPDATE ng_countries
-                    SET owner_player_id=NULL
-                    WHERE country_code=$1 AND owner_player_id=$2
-                    """,
-                    (r.get("country_code"), pid),
-                )
-            except Exception:
-                log.exception("free owned country %s", code)
-        # clear player.country_code if not keep
-        try:
-            prow = await self.db.fetchrow(
-                "SELECT country_code FROM ng_players WHERE player_id=$1", (pid,)
-            )
-            cur = str((prow or {}).get("country_code") or "").upper()
-            if cur and cur not in keep:
-                await self.db.execute(
-                    "UPDATE ng_players SET country_code=NULL WHERE player_id=$1",
-                    (pid,),
-                )
-        except Exception:
-            log.exception("clear player country_code")
-
-    async def ensure_staff_country(self, pid: int, rank: str) -> str | None:
-        """Reset previous country, then assign hidden staff country by rank.
-
-        Creator keeps UN — no change.
-        """
-        rank = (rank or "").lower()
-        pid = int(pid)
-        if rank == "creator":
-            return None
-        code = STAFF_COUNTRY_BY_RANK.get(rank)
-        if not code:
-            return None
-        g = self.game
-        if not g:
-            return None
-        meta = STAFF_COUNTRY_META.get(code) or (code, code)
-        name_fa, flag = meta
-
-        # 1) Always reset previous non-matching country first
-        await self._free_player_normal_country(pid, keep_codes={code})
-
-        # 2) Ensure staff country exists
-        row = await self.db.fetchrow(
-            "SELECT country_code, owner_player_id FROM ng_countries WHERE country_code=$1",
-            (code,),
-        )
-        if not row:
             try:
                 await self.db.execute(
                     """
@@ -630,49 +582,71 @@ class AdminSystem:
                         daily_expense, hp, max_hp, is_destroyed, entity_type, leader_fa,
                         leader_title_fa, capital_fa, currency_name_fa, npt_member
                     ) VALUES (
-                        $1,$2,$3,$4,$5,0,0,$6,$6,0,'staff_hidden','Staff','مدیر','HQ','Credit',0
+                        $1,$2,$3,NULL,$4,0,0,$5,$5,0,'staff_hidden','Staff','مدیر','HQ','Credit',0
                     )
                     """,
-                    (code, name_fa, flag, pid, STAFF_MONEY, STAFF_HP),
+                    (code, name_fa, flag, STAFF_MONEY, STAFF_HP),
                 )
             except Exception:
                 try:
                     await self.db.execute(
                         """
                         INSERT INTO ng_countries (country_code, name_fa, owner_player_id, treasury, hp, max_hp, entity_type)
-                        VALUES ($1,$2,$3,$4,$5,$5,'staff_hidden')
+                        VALUES ($1,$2,NULL,$3,$4,$4,'staff_hidden')
                         """,
-                        (code, name_fa, pid, STAFF_MONEY, STAFF_HP),
+                        (code, name_fa, STAFF_MONEY, STAFF_HP),
                     )
                 except Exception:
-                    log.exception("create staff country %s", code)
-                    return None
-        else:
+                    log.exception("seed insert %s", code)
+
+    async def force_set_player_country(self, pid: int, code: str) -> str:
+        """Hard-assign country to player: free old ownership, bind code, set owner.
+
+        Staff countries may be shared by rank; ownership goes to this player.
+        """
+        pid = int(pid)
+        code = str(code).upper().strip()
+        # free every country owned by this player except target
+        try:
+            await self.db.execute(
+                """
+                UPDATE ng_countries
+                SET owner_player_id=NULL
+                WHERE owner_player_id=$1 AND country_code<>$2
+                """,
+                (pid, code),
+            )
+        except Exception:
+            # fallback cast
             try:
                 await self.db.execute(
                     """
                     UPDATE ng_countries
-                    SET owner_player_id=$1,
-                        entity_type='staff_hidden',
-                        name_fa=$2,
-                        is_destroyed=0,
-                        hp=CASE WHEN COALESCE(hp,0)<1 THEN $4 ELSE hp END,
-                        max_hp=CASE WHEN COALESCE(max_hp,0)<1 THEN $4 ELSE max_hp END
-                    WHERE country_code=$3
+                    SET owner_player_id=NULL
+                    WHERE CAST(owner_player_id AS TEXT)=$1 AND country_code<>$2
                     """,
-                    (pid, name_fa, code, STAFF_HP),
+                    (str(pid), code),
                 )
             except Exception:
-                log.exception("update staff country owner")
-
-        # 3) Bind player
-        try:
-            await self.db.execute(
-                "UPDATE ng_players SET country_code=$1 WHERE player_id=$2",
-                (code, pid),
-            )
-        except Exception:
-            log.exception("bind player staff country")
+                log.exception("free old ownership")
+        # clear other players' player.country_code if they point to this exclusive normal country
+        # ensure country exists
+        row = await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
+        if not row:
+            raise ValueError(f"کشور {code} وجود ندارد")
+        # take ownership
+        await self.db.execute(
+            """
+            UPDATE ng_countries
+            SET owner_player_id=$1, is_destroyed=0
+            WHERE country_code=$2
+            """,
+            (pid, code),
+        )
+        await self.db.execute(
+            "UPDATE ng_players SET country_code=$1 WHERE player_id=$2",
+            (code, pid),
+        )
         try:
             await self.db.execute(
                 "UPDATE ng_staff SET country_code=$1 WHERE player_id=$2",
@@ -682,15 +656,45 @@ class AdminSystem:
             pass
         return code
 
-    async def sync_all_staff_countries(self) -> int:
-        """Ensure every active staff (non-creator) has the correct hidden country.
+    async def ensure_staff_country(self, pid: int, rank: str) -> str | None:
+        """Reset previous country, assign rank staff country. Creator unchanged."""
+        rank = (rank or "").lower().strip()
+        pid = int(pid)
+        if rank == "creator":
+            return None
+        code = STAFF_COUNTRY_BY_RANK.get(rank)
+        if not code:
+            return None
+        await self.seed_staff_countries()
+        # Always force even if looks correct — ownership/player cache can drift
+        try:
+            await self.force_set_player_country(pid, code)
+            # staff budget on staff country
+            await self.db.execute(
+                """
+                UPDATE ng_countries
+                SET treasury=GREATEST(COALESCE(treasury,0), $1),
+                    hp=GREATEST(COALESCE(hp,0), $2),
+                    max_hp=GREATEST(COALESCE(max_hp,0), $2),
+                    entity_type='staff_hidden',
+                    is_destroyed=0
+                WHERE country_code=$3
+                """,
+                (STAFF_MONEY, STAFF_HP, code),
+            )
+        except Exception:
+            log.exception("force_set_player_country %s -> %s", pid, code)
+            return None
+        log.info("staff country assigned pid=%s rank=%s code=%s", pid, rank, code)
+        return code
 
-        Returns number of staff fixed.
-        """
+    async def sync_all_staff_countries(self) -> int:
+        """Force every active staff onto correct staff country. Returns fixed count."""
+        await self.seed_staff_countries()
         fixed = 0
         try:
             rows = await self.db.fetch(
-                "SELECT player_id, rank, country_code FROM ng_staff WHERE COALESCE(active,1)=1"
+                "SELECT player_id, rank FROM ng_staff WHERE COALESCE(active,1)=1"
             )
         except Exception:
             log.exception("sync staff list")
@@ -703,82 +707,59 @@ class AdminSystem:
             want = STAFF_COUNTRY_BY_RANK.get(rank)
             if not want:
                 continue
-            # current player country
             try:
                 prow = await self.db.fetchrow(
                     "SELECT country_code FROM ng_players WHERE player_id=$1", (pid,)
                 )
                 cur = str((prow or {}).get("country_code") or "").upper()
-            except Exception:
-                cur = ""
-            # also if they still own a normal country
-            try:
-                owned = await self.db.fetch(
+                owned_wrong = await self.db.fetch(
                     """
                     SELECT country_code FROM ng_countries
-                    WHERE owner_player_id=$1
-                      AND COALESCE(entity_type,'country') <> 'staff_hidden'
+                    WHERE owner_player_id=$1 AND country_code<>$2
                     """,
-                    (pid,),
+                    (pid, want),
                 )
             except Exception:
-                owned = []
-            need = (cur != want) or bool(owned)
-            if need:
-                try:
-                    await self.ensure_staff_country(pid, rank)
+                cur, owned_wrong = "", ["x"]
+            if cur != want or owned_wrong:
+                got = await self.ensure_staff_country(pid, rank)
+                if got:
                     fixed += 1
-                except Exception:
-                    log.exception("sync staff country %s", pid)
-        if fixed:
-            log.info("sync_all_staff_countries fixed=%s", fixed)
+        log.info("sync_all_staff_countries fixed=%s", fixed)
         return fixed
 
-
     async def apply_staff_account(self, pid: int) -> None:
-        """Set Staff defaults without wiping unrelated player history."""
+        """Staff defaults: force staff country first, then inventory."""
         g = self.game
         if not g:
             return
-        now = iso()
+        pid = int(pid)
         try:
-            # Ensure player row
-            await g.touch_player(int(pid))
+            await g.touch_player(pid)
         except Exception:
             pass
+        # 1) Country must change first (leave AE/AU etc.)
         try:
-            # Flag staff country on player notes — use a synthetic country code STAFF_{pid} only if no country
-            row = await self.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (int(pid),))
-            code = (row or {}).get("country_code")
-            if not code:
-                # leave country empty; boost wallet via country if exists
-                pass
-            if code:
-                await self.db.execute(
-                    """
-                    UPDATE ng_countries SET treasury=$1, hp=$2, max_hp=$2, is_destroyed=0
-                    WHERE country_code=$3 AND owner_player_id=$4
-                    """,
-                    (STAFF_MONEY, STAFF_HP, code, int(pid)),
-                )
+            st = await self.get_staff(pid)
+            rk = str((st or {}).get("rank") or "helper")
+            if rk != "creator":
+                await self.ensure_staff_country(pid, rk)
+        except Exception:
+            log.exception("staff country assign early")
+        # 2) inventory
+        try:
+            await self.ensure_staff_inventory(pid)
+        except Exception:
+            log.exception("staff inventory")
+        try:
             await self.db.execute(
                 "UPDATE ng_staff SET staff_setup=1 WHERE player_id=$1",
-                (int(pid),),
+                (pid,),
             )
-            try:
-                await self.ensure_staff_inventory(int(pid))
-            except Exception:
-                log.exception("staff inventory")
-            try:
-                st = await self.get_staff(int(pid))
-                rk = (st or {}).get("rank") or "helper"
-                await self.ensure_staff_country(int(pid), str(rk))
-            except Exception:
-                log.exception("staff country assign")
         except Exception:
-            log.exception("apply_staff_account %s", pid)
+            pass
 
-    # ── Duty ────────────────────────────────────────────────────────────
+
     async def go_on_duty(self, pid: int) -> tuple[str, bool]:
         """Returns (message, newly_started)."""
         st = await self.get_staff(pid)

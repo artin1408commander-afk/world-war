@@ -732,6 +732,21 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             btns.append([("↩️", "ad:owner")])
             await out("\n".join(lines) if staff else "خالی", _ik(btns))
             return True
+        if sub == "syncstaff":
+            n = await adm.sync_all_staff_countries()
+            await out(f"✅ همگام‌سازی انجام شد. اصلاح‌شده: {n}", _ik([[("↩️", "ad:owner")]]))
+            return True
+        if sub == "setcountry":
+            from bot.ng_ui import _set_pending, cancel_row
+            await _set_pending(game, pid, "ad_force_country")
+            await out(
+                "🏳️ تنظیم کشور بازیکن (فقط مالک)\n"
+                "فرمت: <آیدی یا @یوزرنیم> <کد کشور>\n"
+                "مثال: 123456 HELPER\n"
+                "کدهای استاف: HELPER | MSTAFF | ASTAFF | COSTAFF",
+                _ik([cancel_row(), [("↩️", "ad:owner")]]),
+            )
+            return True
         if sub == "add":
             from bot.ng_ui import _set_pending, cancel_row
             await _set_pending(game, pid, "ad_owner_add")
@@ -948,6 +963,24 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
     if not adm:
         await _clear_pending(game, pid)
         await reply(message, "سیستم ادمین آماده نیست.")
+        return True
+
+    if kind == "ad_force_country":
+        parts = (text or "").strip().split()
+        if len(parts) < 2:
+            await reply(message, "فرمت: <آیدی/@یوزرنیم> <کد کشور>")
+            return True
+        tid = await game.resolve_player_id(parts[0])
+        code = parts[1].upper()
+        if not tid:
+            await reply(message, "بازیکن پیدا نشد.")
+            return True
+        await _clear_pending(game, pid)
+        try:
+            msg = await game.owner_force_country(pid, int(tid), code)
+        except Exception as e:
+            msg = f"❌ {e}"
+        await reply(message, msg, ik([[("↩️", "ad:owner")]]))
         return True
 
     if kind == "ad_player_search":

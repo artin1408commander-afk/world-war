@@ -91,6 +91,7 @@ class Game:
             except Exception:
                 log.exception("restore duty on boot")
             try:
+                await self.admin_sys.seed_staff_countries()
                 nfix = await self.admin_sys.sync_all_staff_countries()
                 log.info("staff countries synced fixed=%s", nfix)
             except Exception:
@@ -533,6 +534,22 @@ class Game:
     async def resolve_country_for_player(self, pid: int, *, include_un_for_owner: bool = False) -> Optional[str]:
         """Canonical country for a player: ownership in ng_countries wins over ng_players cache."""
         pid = int(pid)
+        # Staff countries: player.country_code wins when pointed at staff_hidden
+        try:
+            prow = await self.db.fetchrow(
+                "SELECT country_code FROM ng_players WHERE player_id=$1", (pid,)
+            )
+            pc = str((prow or {}).get("country_code") or "").upper()
+            if pc in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF"):
+                return pc
+            if pc:
+                crow = await self.db.fetchrow(
+                    "SELECT entity_type FROM ng_countries WHERE country_code=$1", (pc,)
+                )
+                if crow and str(crow.get("entity_type") or "") == "staff_hidden":
+                    return pc
+        except Exception:
+            pass
         if include_un_for_owner and self.is_owner(pid):
             if self.is_primary_owner(pid):
                 await self.ensure_un_country()
@@ -8827,6 +8844,40 @@ class Game:
             + chr(10)
             + "قفل هاردکور این بازیکن برداشته شد."
         )
+
+    async def owner_force_country(self, actor: int, target_pid: int, code: str) -> str:
+        """Owner-only: assign any country (including staff codes) to a player after freeing old."""
+        if not self.is_owner(int(actor)):
+            raise GameError("فقط مالک")
+        code = str(code or "").upper().strip()
+        target_pid = int(target_pid)
+        row = await self.db.fetchrow("SELECT country_code FROM ng_countries WHERE country_code=$1", (code,))
+        if not row:
+            raise GameError("کشور یافت نشد")
+        # free target old
+        await self.db.execute(
+            "UPDATE ng_countries SET owner_player_id=NULL WHERE owner_player_id=$1 AND country_code<>$2",
+            (target_pid, code),
+        )
+        # if country has another owner, free them
+        await self.db.execute(
+            "UPDATE ng_countries SET owner_player_id=NULL WHERE country_code=$1 AND owner_player_id IS DISTINCT FROM $2",
+            (code, target_pid),
+        )
+        await self.db.execute(
+            "UPDATE ng_players SET country_code=NULL WHERE country_code=$1 AND player_id<>$2",
+            (code, target_pid),
+        )
+        await self.db.execute(
+            "UPDATE ng_countries SET owner_player_id=$1, is_destroyed=0 WHERE country_code=$2",
+            (target_pid, code),
+        )
+        await self.db.execute(
+            "UPDATE ng_players SET country_code=$1 WHERE player_id=$2",
+            (code, target_pid),
+        )
+        await self.admin_log(int(actor), "force_country", f"{target_pid}->{code}")
+        return f"✅ کشور {code} برای بازیکن {target_pid} تنظیم شد."
 
     async def list_free_countries_for_assign(self, page: int = 0, page_size: int = 20):
         """Countries with no owner (including previously destroyed free ones)."""
