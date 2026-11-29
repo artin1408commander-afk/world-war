@@ -223,6 +223,10 @@ class Game:
             log.exception("personalized countries")
         await self.ensure_owner_tables()
         await self.ensure_un_country()
+        try:
+            await self.ensure_staff_countries()
+        except Exception:
+            log.exception("ensure_staff_countries boot")
         await self.ensure_all_owner_countries()
         await self._seed_bot_settings()
         # Apply owner-requested global war cooldowns (safe; does not touch war/hardcore flags)
@@ -488,6 +492,90 @@ class Game:
         return round(base * mult, 2)
 
     # ---------- players ----------
+    async def ensure_staff_countries(self) -> None:
+        """Create real hidden staff countries (same shape as UN), if missing.
+
+        Codes: HELPER, MSTAFF, ASTAFF, COSTAFF — hidden like UN (entity_type=staff_hidden).
+        """
+        defs = [
+            ("HELPER", "هلپر", "Helper Country", "🛡"),
+            ("MSTAFF", "کشور مادراتور", "Moderator Country", "🛡"),
+            ("ASTAFF", "کشور ادمین", "Admin Country", "🛡"),
+            ("COSTAFF", "کشور کولیدر", "Co-Leader Country", "🛡"),
+        ]
+        now = datetime.now(timezone.utc).isoformat()
+        for code, name_fa, name_en, flag in defs:
+            row = await self.db.fetchrow(
+                "SELECT country_code FROM ng_countries WHERE UPPER(country_code)=$1",
+                (code,),
+            )
+            if row:
+                # keep name/flag/entity updated
+                try:
+                    await self.db.execute(
+                        """
+                        UPDATE ng_countries
+                        SET name_fa=$1, name_en=$2, flag=$3, is_destroyed=0,
+                            entity_type='staff_hidden'
+                        WHERE UPPER(country_code)=$4
+                        """,
+                        (name_fa, name_en, flag, code),
+                    )
+                except Exception:
+                    try:
+                        await self.db.execute(
+                            """
+                            UPDATE ng_countries
+                            SET name_fa=$1, flag=$2, is_destroyed=0
+                            WHERE UPPER(country_code)=$3
+                            """,
+                            (name_fa, flag, code),
+                        )
+                    except Exception:
+                        log.exception("update staff country %s", code)
+                continue
+            # Insert exactly like UN (minimal required columns)
+            try:
+                await self.db.execute(
+                    """
+                    INSERT INTO ng_countries (
+                        country_code, name_fa, name_en, flag, capital_fa, leader_fa, leader_title_fa,
+                        currency_code, currency_name_fa, npt_member, owner_player_id, treasury, hp, max_hp, is_destroyed, claimed_at
+                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,NULL,$10,1000,1000,0,$11)
+                    """,
+                    (
+                        code, name_fa, name_en, flag, "HQ",
+                        "Staff", "مدیر", "STF", "واحد استاف",
+                        10_000_000_000.0, now,
+                    ),
+                )
+            except Exception:
+                log.exception("insert staff country primary %s", code)
+                try:
+                    await self.db.execute(
+                        """
+                        INSERT INTO ng_countries (
+                            country_code, name_fa, flag, owner_player_id, treasury, hp, max_hp, is_destroyed
+                        ) VALUES ($1,$2,$3,NULL,$4,1000,1000,0)
+                        """,
+                        (code, name_fa, flag, 10_000_000_000.0),
+                    )
+                except Exception:
+                    log.exception("insert staff country fallback %s", code)
+                    continue
+            # mark hidden like UN special entity
+            for stmt, args in (
+                ("UPDATE ng_countries SET entity_type='staff_hidden' WHERE country_code=$1", (code,)),
+                ("UPDATE ng_countries SET entity_type='staff_hidden' WHERE UPPER(country_code)=$1", (code,)),
+            ):
+                try:
+                    await self.db.execute(stmt, args)
+                    break
+                except Exception:
+                    continue
+            log.info("created staff country %s", code)
+
+
     async def touch_player(self, pid: int, username=None, display=None) -> dict:
         try:
             await self.touch_activity(pid)
@@ -8741,11 +8829,10 @@ class Game:
         """Owner assigns any free/staff country to a player. Works in hardcore; clears locks."""
         if not self.is_owner(int(actor)):
             raise GameError("فقط مالک")
-        if getattr(self, "admin_sys", None):
-            try:
-                await self.admin_sys.seed_staff_countries()
-            except Exception:
-                log.exception("seed staff in admin_assign_country")
+        try:
+            await self.ensure_staff_countries()
+        except Exception:
+            log.exception("ensure_staff_countries in admin_assign")
         target_id = int(target_id)
         code_in = str(country_code or "").strip().upper()
         if not code_in:
@@ -8756,8 +8843,16 @@ class Game:
         c = await self.db.fetchrow(
             "SELECT * FROM ng_countries WHERE UPPER(country_code)=$1", (code_in,)
         )
+        if not c and code_in in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF"):
+            try:
+                await self.ensure_staff_countries()
+            except Exception:
+                pass
+            c = await self.db.fetchrow(
+                "SELECT * FROM ng_countries WHERE UPPER(country_code)=$1", (code_in,)
+            )
         if not c:
-            raise GameError(f"کشور «{code_in}» یافت نشد")
+            raise GameError(f"کشور «{code_in}» یافت نشد — یک‌بار ربات را ری‌استارت کنید یا دوباره تلاش کنید")
         code = str(c["country_code"])
         owner = c.get("owner_player_id")
         et = str(c.get("entity_type") or "country")
@@ -8867,7 +8962,13 @@ class Game:
             raise GameError("فقط مالک")
         code = str(code or "").upper().strip()
         target_pid = int(target_pid)
-        row = await self.db.fetchrow("SELECT country_code FROM ng_countries WHERE country_code=$1", (code,))
+        try:
+            await self.ensure_staff_countries()
+        except Exception:
+            pass
+        row = await self.db.fetchrow(
+            "SELECT country_code FROM ng_countries WHERE UPPER(country_code)=$1", (code,)
+        )
         if not row:
             raise GameError("کشور یافت نشد")
         # free target old

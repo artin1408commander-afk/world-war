@@ -555,49 +555,14 @@ class AdminSystem:
     STAFF_CODES = ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
 
     async def seed_staff_countries(self) -> None:
-        """Create real hidden staff countries (codes fixed) if missing."""
-        for code, meta in STAFF_COUNTRY_META.items():
-            name_fa, flag = meta
-            row = await self.db.fetchrow(
-                "SELECT country_code FROM ng_countries WHERE country_code=$1", (code,)
-            )
-            if row:
-                try:
-                    await self.db.execute(
-                        """
-                        UPDATE ng_countries
-                        SET entity_type='staff_hidden', name_fa=$1, flag=$2, is_destroyed=0
-                        WHERE country_code=$3
-                        """,
-                        (name_fa, flag, code),
-                    )
-                except Exception:
-                    log.exception("seed update %s", code)
-                continue
-            try:
-                await self.db.execute(
-                    """
-                    INSERT INTO ng_countries (
-                        country_code, name_fa, flag, owner_player_id, treasury, daily_income,
-                        daily_expense, hp, max_hp, is_destroyed, entity_type, leader_fa,
-                        leader_title_fa, capital_fa, currency_name_fa, npt_member
-                    ) VALUES (
-                        $1,$2,$3,NULL,$4,0,0,$5,$5,0,'staff_hidden','Staff','مدیر','HQ','Credit',0
-                    )
-                    """,
-                    (code, name_fa, flag, STAFF_MONEY, STAFF_HP),
-                )
-            except Exception:
-                try:
-                    await self.db.execute(
-                        """
-                        INSERT INTO ng_countries (country_code, name_fa, owner_player_id, treasury, hp, max_hp, entity_type)
-                        VALUES ($1,$2,NULL,$3,$4,$4,'staff_hidden')
-                        """,
-                        (code, name_fa, STAFF_MONEY, STAFF_HP),
-                    )
-                except Exception:
-                    log.exception("seed insert %s", code)
+        """Create HELPER/MSTAFF/ASTAFF/COSTAFF like UN (delegates to Game)."""
+        g = self.game
+        if g and hasattr(g, "ensure_staff_countries"):
+            await g.ensure_staff_countries()
+            return
+        # fallback no-op if game missing
+        log.warning("seed_staff_countries: no game.ensure_staff_countries")
+
 
     async def force_set_player_country(self, pid: int, code: str) -> str:
         """Hard-assign country to player: free old ownership, bind code, set owner.
