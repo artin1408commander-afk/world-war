@@ -62,7 +62,7 @@ def main_rows(is_owner: bool = False) -> list[list[str]]:
         [BTN_MIL, BTN_SHOP],
         [BTN_INV, BTN_ALLY],
         [BTN_WORLD, BTN_MORE],
-        [BTN_GUIDE, BTN_TICKET],
+        [BTN_TICKET, BTN_GUIDE],  # ticket must be visible on main menu for all users
         [BTN_PICK],
     ]
     if is_owner:
@@ -84,6 +84,7 @@ def more_hub_rows() -> list:
         [("🛢 نفت و انرژی", "ng:v4:more:oil"), ("🏭 صنعت/کارگاه", "ng:v4:more:industry")],
         [("📜 قانون و بیانیه", "ng:v4:more:docs"), ("📊 گزارش و دعوت", "ng:v4:more:info")],
         [("💎 حمایت", "ng:v4:more:support"), ("🎰 چرخ شانس", "ng:spin")],
+        [("🎫 تیکت پشتیبانی", "ng:tix:menu")],
         [("🔙 بازگشت", "ng:back"), ("🏠 خانه", "ng:home")],
     ]
 

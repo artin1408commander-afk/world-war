@@ -136,9 +136,25 @@ def nav_back(pid: int) -> str | None:
 
 
 def main_kb(is_owner: bool = False, has_country: bool = False) -> MenuKeyboardMarkup:
-    """Phase 4 main menu — category reply keyboard."""
+    """Phase 4 main menu — category reply keyboard.
+
+    Ticket button is always present for normal users (not only banned).
+    """
     kb = MenuKeyboardMarkup()
-    rows = v4ui.main_rows(is_owner=is_owner)
+    rows = list(v4ui.main_rows(is_owner=is_owner) or [])
+    # Force ticket on main keyboard
+    ticket_label = getattr(v4ui, "BTN_TICKET", None) or BTN_TICKET
+    flat = [lab for row in rows for lab in (row or [])]
+    if ticket_label not in flat and BTN_TICKET not in flat:
+        # put ticket next to guide if possible
+        placed = False
+        for i, row in enumerate(rows):
+            if BTN_GUIDE in row or getattr(v4ui, "BTN_GUIDE", "") in row:
+                rows[i] = list(row) + [ticket_label]
+                placed = True
+                break
+        if not placed:
+            rows.append([ticket_label])
     seen = set()
     clean = []
     for row in rows:
@@ -1962,7 +1978,7 @@ def register_handlers(bot, app_ctx: dict):
                     log.exception("record_start")
                 start_msg = await game.get_setting("start_message", game.DEFAULT_START)
                 nav_home(pid)
-                await reply(message, start_msg, main_kb(owner, bool(code)))
+                await reply(message, start_msg, main_kb(owner, bool(code)))  # includes 🎫 تیکت
                 # deep-link referral: /start WW123456
                 payload = ""
                 if text.startswith("/start"):
@@ -5865,6 +5881,12 @@ def register_handlers(bot, app_ctx: dict):
                 return
 
             # ── Tickets (user + owner) ────────────────────────────────
+            if data in ("ng:tix:menu", "ng:tix"):
+                await out(
+                    "🎫 پشتیبانی و تیکت\n━━━━━━━━━━━━\nمی‌توانید تیکت جدید باز کنید یا تیکت‌های قبلی را ببینید.",
+                    ik(ticket_user_inline()),
+                )
+                return
             if data == "ng:tix:mine":
                 rows_t = await game.list_tickets_for_user(pid)
                 if not rows_t:
