@@ -254,7 +254,7 @@ def ticket_owner_view_kb(tid: int, *, is_open: bool = True):
 MENU_TEXTS = {
     BTN_MY, BTN_ECO, BTN_SHOP, BTN_INV, BTN_MKT, BTN_TRADE, BTN_DIPLO,
     BTN_PEACE, BTN_ATTACK, BTN_STMT, BTN_WORLD, BTN_REPORT, BTN_PICK,
-    BTN_OWNER, BTN_WORKSHOP, BTN_ABOUT, BTN_GUIDE, BTN_REF, BTN_ALLY, BTN_CTRL, BTN_TREATY, BTN_WALLET, BTN_DONATE, BTN_MORE, BTN_NPT,
+    BTN_OWNER, BTN_WORKSHOP, BTN_ABOUT, BTN_GUIDE, BTN_REF, BTN_ALLY, BTN_CTRL, BTN_TREATY, BTN_WALLET, BTN_DONATE, BTN_MORE, BTN_NPT, BTN_TICKET,
     "/start", "شروع", "منو", "menu", "/admin", "/owner", "/panel",
 }
 
@@ -2268,6 +2268,15 @@ def register_handlers(bot, app_ctx: dict):
                         + "همچنین می‌توانید از آیتم‌های لجندری استفاده کنید:"
                     )
                 await reply(message, head, ik(rows))
+                return
+
+            if text == BTN_TICKET or text == getattr(v4ui, "BTN_TICKET", "🎫 تیکت"):
+                await reply(
+                    message,
+                    "🎫 پشتیبانی و تیکت\n━━━━━━━━━━━━\n"
+                    "می‌توانید تیکت جدید باز کنید یا تیکت‌های قبلی را ببینید.",
+                    ik(ticket_user_inline()),
+                )
                 return
 
             if text == BTN_STMT:

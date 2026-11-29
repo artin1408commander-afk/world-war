@@ -101,6 +101,8 @@ class Game:
                 self.admin_sys = AdminSystem(self.db, self)
             except Exception:
                 self.admin_sys = None
+        self._attack_locks: dict[int, float] = {}
+
         meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")
         now = datetime.now(timezone.utc).isoformat()
         if not meta:
@@ -2886,6 +2888,14 @@ class Game:
         await self._sp_run(tx, "log_act", _do)
 
     async def attack(self, attacker: str, defender: str, kind: str, percent: float, pid: int) -> str:
+        # Anti double-tap / multi-touch: one attack per player every 2.5s
+        import time as _time
+        pid = int(pid)
+        now = _time.monotonic()
+        last = float(self._attack_locks.get(pid) or 0)
+        if now - last < 2.5:
+            raise GameError("⏳ لطفاً بین حمله‌ها کمی صبر کنید.")
+        self._attack_locks[pid] = now
         un_atk = self.is_un_force(attacker, pid)
         hack_atk = self.is_hacker_force(attacker, pid)
         free_atk = un_atk or hack_atk
@@ -3463,6 +3473,13 @@ class Game:
         return "بیانیه رد شد."
 
     # ---------- admin ----------
+    def is_hidden_country(self, code: str | None, row: dict | None = None) -> bool:
+        if not code:
+            return False
+        if row and str(row.get("entity_type") or "") == "staff_hidden":
+            return True
+        return str(code).upper() in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
+
     def is_owner(self, pid: int) -> bool:
         """Primary or any active co-owner (server-side)."""
         try:
@@ -8815,6 +8832,7 @@ class Game:
             SELECT country_code, name_fa, flag, entity_type, is_destroyed, hp, max_hp
             FROM ng_countries
             WHERE owner_player_id IS NULL
+              AND COALESCE(entity_type, 'country') <> 'staff_hidden'
             ORDER BY name_fa
             """
         )

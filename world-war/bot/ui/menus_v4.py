@@ -16,10 +16,11 @@ BTN_GUIDE = "📖 راهنما"
 BTN_PICK = "🗺 انتخاب کشور"
 BTN_OWNER = "🛡 پنل مدیریت"
 BTN_ALLY = "🤝 اتحاد"
+BTN_TICKET = "🎫 تیکت"
 
 MAIN_REPLY_BUTTONS = {
     BTN_HOME, BTN_COUNTRY, BTN_ECO, BTN_MIL, BTN_SHOP, BTN_INV,
-    BTN_WORLD, BTN_MORE, BTN_GUIDE, BTN_PICK, BTN_OWNER, BTN_ALLY,
+    BTN_WORLD, BTN_MORE, BTN_GUIDE, BTN_PICK, BTN_OWNER, BTN_ALLY, BTN_TICKET,
 }
 
 INV_CATS = [
@@ -61,7 +62,8 @@ def main_rows(is_owner: bool = False) -> list[list[str]]:
         [BTN_MIL, BTN_SHOP],
         [BTN_INV, BTN_ALLY],
         [BTN_WORLD, BTN_MORE],
-        [BTN_GUIDE, BTN_PICK],
+        [BTN_GUIDE, BTN_TICKET],
+        [BTN_PICK],
     ]
     if is_owner:
         rows.append([BTN_OWNER])

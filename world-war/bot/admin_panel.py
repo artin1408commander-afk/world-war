@@ -497,10 +497,37 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         return True
 
     if data == "ad:moderation":
+        if not await adm.check_perm(pid, "players.ban") and not await adm.check_perm(pid, "players.jail"):
+            await out("❌ مجوز ندارید.")
+            return True
         await out(
-            "🚫 بن از مسیر پنل مالک/بازیکن موجود انجام می‌شود.\nپروفایل بازیکن → ابزارها",
-            _ik([[("🔍 سرچ", "ad:psearch"), ("↩️", "ad:home")]]),
+            "🛡 ابزار مدیریت بازیکن\n━━━━━━━━━━━━\n"
+            "ابتدا بازیکن را سرچ کنید، سپس از پروفایل:\n"
+            "بن / آن‌بن / جیل / پول / HP",
+            _ik([
+                [("🔍 سرچ بازیکن", "ad:psearch")],
+                [("🚫 بن با ID/@", "ad:banstart"), ("✅ آن‌بن", "ad:unbanstart")],
+                [("↩️ پنل", "ad:home")],
+            ]),
         )
+        return True
+
+    if data == "ad:banstart":
+        if not await adm.check_perm(pid, "players.ban"):
+            await out("❌ مجوز بن ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_ban_target")
+        await out("شناسه یا @یوزرنیم بازیکن برای بن را بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data == "ad:unbanstart":
+        if not await adm.check_perm(pid, "players.unban"):
+            await out("❌ مجوز آن‌بن ندارید.")
+            return True
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_unban_target")
+        await out("شناسه یا @یوزرنیم برای آن‌بن را بفرستید:", _ik([cancel_row()]))
         return True
 
     if data == "ad:helpers":
@@ -527,7 +554,27 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
         rows = [[("↩️", "ad:helpers"), ("↩️ پنل", "ad:home")]]
         if await adm.check_perm(pid, "staff.warn"):
             rows.insert(0, [("⚠️ اخطار مدیریتی", f"ad:staffwarn:{tid}")])
+        if await adm.check_perm(pid, "staff.manage") or (hasattr(game, "is_primary_owner") and game.is_primary_owner(pid)):
+            rows.insert(0, [("📨 پیام به ادمین", f"ad:staffmsg:{tid}"), ("⏱ تنظیم تایم", f"ad:stafftime:{tid}")])
         await out(body, _ik(rows))
+        return True
+
+    if data.startswith("ad:staffmsg:"):
+        tid = int(data.split(":")[-1])
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_owner_msg", target=tid)
+        await out(f"متن پیام برای ادمین `{tid}` را بفرستید:", _ik([cancel_row()]))
+        return True
+
+    if data.startswith("ad:stafftime:"):
+        tid = int(data.split(":")[-1])
+        from bot.ng_ui import _set_pending, cancel_row
+        await _set_pending(game, pid, "ad_duty_adjust", target=tid)
+        await out(
+            f"تغییر تایم امروز برای `{tid}` را به دقیقه بفرستید.\n"
+            f"مثال: 30  یا  -15",
+            _ik([cancel_row()]),
+        )
         return True
 
     if data.startswith("ad:staffwarn:"):
@@ -874,6 +921,10 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
         rows.append([("💰 پول", f"ad:money:{tid}"), ("📈 درآمد", f"ad:incset:{tid}")])
     if await adm.check_perm(admin_pid, "players.hp"):
         rows.append([("❤️ HP", f"ad:hp:{tid}")])
+    if await adm.check_perm(admin_pid, "players.ban"):
+        rows.append([("🚫 بن", f"ad:banp:{tid}")])
+    if await adm.check_perm(admin_pid, "players.unban"):
+        rows.append([("✅ آن‌بن", f"ad:unbanp:{tid}")])
     rows.append([("🔍 سرچ", "ad:psearch"), ("↩️ پنل", "ad:home")])
     await out(body, _ik(rows))
 

@@ -46,35 +46,89 @@ _PERMS: dict[str, set[str]] = {
     "players.view": set(RANK_ORDER),
     "players.search": set(RANK_ORDER),
     "players.warn": set(RANK_ORDER),
-    "tickets.handle": set(RANK_ORDER),
-    "rules.handle": set(RANK_ORDER),
-    "statements.handle": set(RANK_ORDER),
-    "countries.list": set(RANK_ORDER),
-    "helpers.manage": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.jail": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.unjail": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.money": {"helper_manager", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.income": {"helper_manager", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "players.hp": {"helper_manager", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "tickets.handle": set(RANK_ORDER),  # helper+
+    "rules.handle": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "statements.handle": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "countries.list": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.jail": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.unjail": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "players.ban": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "staff.view_stats": {"helper_manager", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.unban": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.money": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.income": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.hp": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.reset": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "players.country": {"admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "mass.money": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "mass.hp": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "world.reset": {"co_leader", "manager", "director", "creator"},
+    "helpers.manage": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.view_stats": {"helper_manager", "moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
     "staff.warn": {"helper_manager", "admin_manager", "co_leader", "manager", "director", "creator"},
-    "owner.panel": {"creator"},
-    "staff.manage": {"creator"},
-    "staff.broadcast": {"creator"},
+    "staff.promote_limited": {"moderator", "admin", "admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.manage": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "staff.broadcast": {"admin_manager", "co_leader", "manager", "director", "creator"},
+    "owner.panel": {"co_leader", "manager", "director", "creator"},
     "hp.unlimited": {"creator"},
 }
 
 STAFF_MONEY = 10_000_000_000.0
 STAFF_HP = 10_000_000_000.0
 STAFF_COUNTRY_NAME = "Admin"
+# Hidden staff countries (not listed publicly)
+STAFF_COUNTRY_BY_RANK = {
+    "helper": "HELPER",
+    "helper_manager": "HELPER",
+    "moderator": "MSTAFF",
+    "admin": "ASTAFF",
+    "admin_manager": "ASTAFF",
+    "co_leader": "COSTAFF",
+}
+STAFF_COUNTRY_META = {
+    "HELPER": ("Helper Country", "HC"),
+    "MSTAFF": ("M Country", "MC"),
+    "ASTAFF": ("Admin Country", "AC"),
+    "COSTAFF": ("Co Country", "CC"),
+}
 JAIL_MIN_MINUTES = 15
 JAIL_MAX_MINUTES = 5 * 60
 HP_STAFF_CAP = 2000  # non-creator max set
 
 
+def format_duty_duration(seconds: int | float) -> str:
+    """Human FA duration: N ساعت و M دقیقه."""
+    try:
+        sec = max(0, int(seconds))
+    except Exception:
+        sec = 0
+    h, rem = divmod(sec, 3600)
+    m, _ = divmod(rem, 60)
+    if h <= 0 and m <= 0:
+        return "۰ دقیقه"
+    parts = []
+    if h > 0:
+        parts.append(f"{h} ساعت")
+    parts.append(f"{m} دقیقه")
+    return " و ".join(parts)
+
+
 def rank_label(rank: str) -> str:
     return RANK_FA.get(rank, rank or "?")
+
+
+def can_assign_rank(actor_rank: str | None, target_new_rank: str) -> bool:
+    """Who may grant which ranks."""
+    ar = (actor_rank or "").lower()
+    nr = (target_new_rank or "").lower()
+    if ar == "creator" or ar in ("co_leader", "manager", "director"):
+        return nr in RANK_FA and nr != "creator"
+    if ar == "admin_manager":
+        return nr in ("helper", "helper_manager", "moderator", "admin")
+    if ar == "admin":
+        return nr in ("helper", "helper_manager", "moderator")
+    if ar == "moderator":
+        return nr in ("helper", "helper_manager")
+    return False
 
 
 def has_perm(rank: str | None, perm: str) -> bool:
@@ -347,12 +401,18 @@ class AdminSystem:
         rank = str(rank).lower().strip()
         if rank not in RANK_FA:
             raise ValueError("رنک نامعتبر است.")
+        ar = await self.get_rank(actor)
         if not (
             await self.check_perm(actor, "staff.manage")
+            or await self.check_perm(actor, "staff.promote_limited")
             or (self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor))
             or (self.game and getattr(self.game, "is_owner", lambda x: False)(actor))
         ):
-            raise PermissionError("فقط Creator")
+            raise PermissionError("مجوز مدیریت استاف ندارید")
+        if not can_assign_rank(ar, rank) and not (
+            self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor)
+        ):
+            raise PermissionError(f"رنک شما اجازه اعطای «{rank}» را ندارد.")
         now = iso()
         existing = await self.db.fetchrow("SELECT * FROM ng_staff WHERE player_id=$1", (int(target),))
         old = (existing or {}).get("rank") if existing else None
@@ -489,6 +549,80 @@ class AdminSystem:
         except Exception:
             pass
 
+
+    async def ensure_staff_country(self, pid: int, rank: str) -> str | None:
+        """Assign/hide staff country by rank. Creator keeps UN — no change."""
+        rank = (rank or "").lower()
+        if rank == "creator":
+            return None
+        code = STAFF_COUNTRY_BY_RANK.get(rank)
+        if not code:
+            return None
+        g = self.game
+        if not g:
+            return None
+        meta = STAFF_COUNTRY_META.get(code) or (code, code)
+        name_fa, flag = meta
+        now = iso()
+        # ensure country row
+        row = await self.db.fetchrow(
+            "SELECT country_code FROM ng_countries WHERE country_code=$1", (code,)
+        )
+        if not row:
+            try:
+                await self.db.execute(
+                    """
+                    INSERT INTO ng_countries (
+                        country_code, name_fa, flag, owner_player_id, treasury, daily_income,
+                        daily_expense, hp, max_hp, is_destroyed, entity_type, leader_fa,
+                        leader_title_fa, capital_fa, currency_name_fa, npt_member
+                    ) VALUES (
+                        $1,$2,$3,$4,$5,$6,0,$7,$7,0,'staff_hidden','Staff','مدیر','HQ','Credit',0
+                    )
+                    """,
+                    (code, name_fa, flag, int(pid), STAFF_MONEY, 0.0, STAFF_HP),
+                )
+            except Exception:
+                # minimal insert fallback
+                try:
+                    await self.db.execute(
+                        """
+                        INSERT INTO ng_countries (country_code, name_fa, owner_player_id, treasury, hp, max_hp, entity_type)
+                        VALUES ($1,$2,$3,$4,$5,$5,'staff_hidden')
+                        """,
+                        (code, name_fa, int(pid), STAFF_MONEY, STAFF_HP),
+                    )
+                except Exception:
+                    log.exception("create staff country %s", code)
+        else:
+            try:
+                await self.db.execute(
+                    """
+                    UPDATE ng_countries SET owner_player_id=$1, entity_type='staff_hidden',
+                        name_fa=$2, is_destroyed=0
+                    WHERE country_code=$3
+                    """,
+                    (int(pid), name_fa, code),
+                )
+            except Exception:
+                log.exception("update staff country owner")
+        # bind player
+        try:
+            await self.db.execute(
+                "UPDATE ng_players SET country_code=$1 WHERE player_id=$2",
+                (code, int(pid)),
+            )
+        except Exception:
+            pass
+        try:
+            await self.db.execute(
+                "UPDATE ng_staff SET country_code=$1 WHERE player_id=$2",
+                (code, int(pid)),
+            )
+        except Exception:
+            pass
+        return code
+
     async def apply_staff_account(self, pid: int) -> None:
         """Set Staff defaults without wiping unrelated player history."""
         g = self.game
@@ -523,6 +657,12 @@ class AdminSystem:
                 await self.ensure_staff_inventory(int(pid))
             except Exception:
                 log.exception("staff inventory")
+            try:
+                st = await self.get_staff(int(pid))
+                rk = (st or {}).get("rank") or "helper"
+                await self.ensure_staff_country(int(pid), str(rk))
+            except Exception:
+                log.exception("staff country assign")
         except Exception:
             log.exception("apply_staff_account %s", pid)
 
@@ -901,8 +1041,8 @@ class AdminSystem:
             f"🎖 رنک: {rank_label(rank or (st or {}).get('rank'))}",
             f"عضویت تیم: {(st or {}).get('joined_at') or '—'}",
             f"وضعیت: {'🟢 On Duty' if on else '🔴 Off Duty'}",
-            f"Time امروز: {dsec // 60} دقیقه",
-            f"Time کلی: {total_sec // 60} دقیقه",
+            f"تایم امروز: {format_duty_duration(dsec)}",
+            f"تایم کلی: {format_duty_duration(total_sec)}",
             f"تیکت امروز: {tickets} | قانون: {rules} | بیانیه: {statements}",
             f"هشدار داده‌شده امروز: {warnings}",
             f"اخطار دریافتی از مالک: {warn_n}",
@@ -1148,6 +1288,44 @@ class AdminSystem:
         await self.publish_log("public", text)
 
     # ── Duty heartbeat & restore ──────────────────────────────────────
+    async def adjust_duty_seconds(self, actor: int, target: int, delta_sec: int) -> str:
+        """Owner adjusts staff total/today duty seconds (can be negative)."""
+        if not await self.check_perm(actor, "staff.manage") and not (
+            self.game and getattr(self.game, "is_primary_owner", lambda x: False)(actor)
+        ):
+            raise PermissionError("مجوز ندارید")
+        # store adjustment on ng_staff_daily for today + a total column via notes not ideal —
+        # use ng_staff_daily total bump
+        day = datetime.now(TEHRAN).strftime("%Y-%m-%d")
+        row = await self.db.fetchrow(
+            "SELECT * FROM ng_staff_daily WHERE staff_id=$1 AND day=$2",
+            (int(target), day),
+        )
+        if row:
+            new_v = max(0, int(row.get("duty_seconds") or 0) + int(delta_sec))
+            await self.db.execute(
+                "UPDATE ng_staff_daily SET duty_seconds=$1 WHERE staff_id=$2 AND day=$3",
+                (new_v, int(target), day),
+            )
+        else:
+            new_v = max(0, int(delta_sec))
+            nid = await self._next_id("ng_staff_daily")
+            try:
+                await self.db.execute(
+                    """
+                    INSERT INTO ng_staff_daily (id, staff_id, day, duty_seconds, tickets, rules, statements, warnings)
+                    VALUES ($1,$2,$3,$4,0,0,0,0)
+                    """,
+                    (nid, int(target), day, new_v),
+                )
+            except Exception:
+                await self.db.execute(
+                    "INSERT INTO ng_staff_daily (staff_id, day, duty_seconds) VALUES ($1,$2,$3)",
+                    (int(target), day, new_v),
+                )
+        await self.log_action(actor, "duty_adjust", target, f"delta={delta_sec}")
+        return f"✅ تایم امروز برای {target}: {format_duty_duration(new_v)} (تغییر {delta_sec} ثانیه)"
+
     async def duty_heartbeat(self) -> int:
         """Refresh active duty durations into daily stats without double-counting.
 
