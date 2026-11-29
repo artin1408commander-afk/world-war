@@ -150,7 +150,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             nm = r.get("display_name") or r.get("username") or r["player_id"]
             lines.append(f"• {nm} | {r.get('country_code') or '—'} | `{r['player_id']}`")
             btns.append([(f"{nm}"[:28], f"ad:pv:{r['player_id']}")])
-        btns.append([("🔍 سرچ با ID", "ad:psearch")])
+        btns.append([("🔍 سرچ ID / @یوزرنیم", "ad:psearch")])
         btns.append([("↩️ پنل اصلی", "ad:home")])
         await out("\n".join(lines), _ik(btns))
         return True
@@ -158,7 +158,14 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
     if data == "ad:psearch":
         from bot.ng_ui import _set_pending, cancel_row
         await _set_pending(game, pid, "ad_player_search")
-        await out("شناسه عددی بازیکن را بفرستید:", _ik([cancel_row(), [("↩️ پنل اصلی", "ad:home")]]))
+        await out(
+            "🔍 جستجوی بازیکن\n━━━━━━━━━━━━\n"
+            "یکی از این‌ها را بفرستید:\n"
+            "• آیدی عددی (مثال: 123456789)\n"
+            "• یوزرنیم با @ (مثال: @username)\n"
+            "• نام نمایشی",
+            _ik([cancel_row(), [("↩️", "ad:home")]]),
+        )
         return True
 
     if data.startswith("ad:pv:"):
@@ -709,6 +716,132 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
     return True
 
 
+async def _format_player_admin_card(game, adm, tid: int) -> str:
+    """Full player+country card for admin panel."""
+    tid = int(tid)
+    p = await game.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (tid,))
+    # Resolve live country (ownership may differ from cached country_code)
+    code = None
+    try:
+        code = await game.resolve_country_for_player(tid)
+    except Exception:
+        code = (p or {}).get("country_code")
+    if not code and p:
+        code = p.get("country_code")
+    c = None
+    if code:
+        c = await game.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
+    ban = None
+    try:
+        ban = await game.get_ban_info(tid)
+    except Exception:
+        pass
+    jail = None
+    try:
+        jail = await adm.get_jail(tid)
+    except Exception:
+        pass
+    warns = []
+    try:
+        warns = await adm.list_player_warnings(tid, limit=5)
+    except Exception:
+        pass
+    # staff?
+    staff = None
+    try:
+        staff = await adm.get_staff(tid)
+    except Exception:
+        pass
+    # oil
+    oil = 0
+    try:
+        if code and hasattr(game, "get_oil_stock"):
+            oil = float(await game.get_oil_stock(code) or 0)
+        elif c is not None:
+            oil = float(c.get("oil_stock") or c.get("oil") or 0)
+    except Exception:
+        oil = float((c or {}).get("oil_stock") or 0)
+    # inventory count
+    inv_n = 0
+    try:
+        if code:
+            row = await game.db.fetchrow(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(quantity),0) AS q FROM ng_inventory WHERE country_code=$1 AND quantity>0",
+                (code,),
+            )
+            inv_n = int((row or {}).get("n") or 0)
+    except Exception:
+        pass
+    name = (p or {}).get("display_name") or (p or {}).get("username") or str(tid)
+    un = (p or {}).get("username") or "—"
+    cname = (c or {}).get("name_fa") or code or "—"
+    flag = (c or {}).get("flag") or ""
+    treasury = int(float((c or {}).get("treasury") or 0))
+    daily = int(float((c or {}).get("daily_income") or 0))
+    expense = int(float((c or {}).get("daily_expense") or 0))
+    income_cut = int(float((c or {}).get("income_cut") or 0))
+    hp = int(float((c or {}).get("hp") or 0))
+    max_hp = int(float((c or {}).get("max_hp") or 0))
+    sat = (c or {}).get("satisfaction")
+    try:
+        sat_s = f"{int(float(sat))}/100" if sat is not None else "—"
+    except Exception:
+        sat_s = "—"
+    cash = 0
+    try:
+        cash = int(float((p or {}).get("cash") or 0))
+    except Exception:
+        pass
+    last_seen = (p or {}).get("last_seen_at") or "—"
+    joined = (p or {}).get("joined_at") or "—"
+    destroyed = int((c or {}).get("is_destroyed") or 0) == 1 if c else False
+    owner_id = (c or {}).get("owner_player_id")
+    lines = [
+        "👤 پروفایل بازیکن",
+        "━━━━━━━━━━━━",
+        f"نام: {name}",
+        f"یوزرنیم: @{un}" if un != "—" else "یوزرنیم: —",
+        f"آیدی: `{tid}`",
+        f"عضویت: {joined}",
+        f"آخرین فعالیت: {last_seen}",
+        "",
+        f"🏳️ کشور: {flag} {cname}",
+        f"کد کشور: {code or '—'}",
+        f"مالک کشور: {owner_id or '—'}",
+        f"وضعیت کشور: {'💥 نابود شده' if destroyed else '✅ فعال' if code else '— بدون کشور'}",
+        "",
+        "💰 اقتصاد",
+        f"• خزانه: {treasury:,}",
+        f"• درآمد روزانه: {daily:,}",
+        f"• هزینه روزانه: {expense:,}",
+        f"• کسر درآمد (owner cut): {income_cut:,}",
+        f"• موجودی نقدی پلیر: {cash:,}",
+        f"• نفت ذخیره: {int(oil):,} بشکه",
+        f"• اقلام انبار (نوع): {inv_n}",
+        "",
+        f"❤️ HP: {hp}/{max_hp}",
+        f"😊 رضایت: {sat_s}",
+        "",
+        f"🚫 بن: {'بله' if ban else 'خیر'}",
+    ]
+    if ban:
+        lines.append(f"  کد بن: #{ban.get('ban_code') or '—'}")
+        lines.append(f"  دلیل: {(ban.get('ban_reason') or '—')[:80]}")
+        lines.append(f"  تا: {ban.get('banned_until') or ('دائم' if ban.get('ban_permanent') else '—')}")
+    lines.append(f"🔒 Jail: {'فعال' if jail else 'خیر'}")
+    if jail:
+        lines.append(f"  تا: {jail.get('end_at')}")
+        lines.append(f"  دلیل: {(jail.get('reason') or '—')[:80]}")
+    if warns:
+        lines.append(f"⚠️ اخطارها: {len(warns)}")
+        for w in warns[:3]:
+            lines.append(f"  • {(w.get('reason') or '')[:50]}")
+    if staff and int(staff.get("active") or 0) == 1:
+        from modules.ng.admin_system import rank_label
+        lines.append(f"🛡 استاف: {rank_label(staff.get('rank'))} | duty={staff.get('duty_status')}")
+    return "\n".join(lines)
+
+
 async def _show_player_admin(game, adm, admin_pid, tid, out):
     try:
         await adm.assert_country_scope(admin_pid, tid)
@@ -717,33 +850,19 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
         return
     p = await game.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (int(tid),))
     if not p:
-        await out("بازیکن پیدا نشد.", _ik([[("↩️", "ad:home")]]))
-        return
-    code = p.get("country_code")
-    c = None
-    if code:
-        c = await game.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
-    ban = None
+        # still allow profile if country owned
+        try:
+            code = await game.resolve_country_for_player(int(tid))
+        except Exception:
+            code = None
+        if not code:
+            await out("بازیکن پیدا نشد.", _ik([[("↩️", "ad:home")]]))
+            return
     try:
-        ban = await game.get_ban_info(int(tid))
-    except Exception:
-        pass
-    jail = await adm.get_jail(int(tid))
-    warns = await adm.list_player_warnings(int(tid), limit=5)
-    lines = [
-        f"👤 {p.get('display_name') or p.get('username') or tid}",
-        f"ID: {tid}",
-        f"کشور: {code or '—'}",
-        f"پول/خزانه: {int(float((c or {}).get('treasury') or 0)):,}",
-        f"درآمد روزانه: {int(float((c or {}).get('daily_income') or 0)):,}",
-        f"HP: {int(float((c or {}).get('hp') or 0))}/{int(float((c or {}).get('max_hp') or 0))}",
-        f"Ban: {'بله' if ban else 'خیر'}",
-        f"Jail: {'فعال' if jail else 'خیر'}",
-    ]
-    if jail:
-        lines.append(f"  تا: {jail.get('end_at')} | دلیل: {jail.get('reason')}")
-    if warns:
-        lines.append(f"اخطارها: {len(warns)} (آخرین: {warns[0].get('reason')[:40]})")
+        body = await _format_player_admin_card(game, adm, int(tid))
+    except Exception as e:
+        log.exception("player card")
+        body = f"❌ خطا در ساخت پروفایل: {e}"
     rows = []
     if await adm.check_perm(admin_pid, "players.warn"):
         rows.append([("⚠️ Warning", f"ad:warn:{tid}")])
@@ -752,11 +871,12 @@ async def _show_player_admin(game, adm, admin_pid, tid, out):
     if await adm.check_perm(admin_pid, "players.unjail"):
         rows.append([("🔓 Unjail", f"ad:unjail:{tid}")])
     if await adm.check_perm(admin_pid, "players.money"):
-        rows.append([("💰 پول", f"ad:money:{tid}")])
+        rows.append([("💰 پول", f"ad:money:{tid}"), ("📈 درآمد", f"ad:incset:{tid}")])
     if await adm.check_perm(admin_pid, "players.hp"):
         rows.append([("❤️ HP", f"ad:hp:{tid}")])
-    rows.append([("↩️ بازیکنان", "ad:players"), ("↩️ پنل", "ad:home")])
-    await out("\n".join(lines), _ik(rows))
+    rows.append([("🔍 سرچ", "ad:psearch"), ("↩️ پنل", "ad:home")])
+    await out(body, _ik(rows))
+
 
 
 async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool:
@@ -771,19 +891,38 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         return True
 
     if kind == "ad_player_search":
-        raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        raw = (text or "").strip()
         try:
-            tid = int(raw.replace(",", "").replace(" ", ""))
+            tid = await game.resolve_player_id(raw)
         except Exception:
-            await reply(message, "ID عددی معتبر بفرستید.")
+            log.exception("resolve_player_id")
+            tid = None
+        if not tid:
+            await reply(
+                message,
+                "بازیکن پیدا نشد.\n"
+                "می‌توانید بفرستید:\n"
+                "• آیدی عددی\n"
+                "• @یوزرنیم\n"
+                "• نام نمایشی",
+                ik([[("🔍 دوباره", "ad:psearch"), ("↩️ پنل", "ad:home")]]),
+            )
             return True
         await _clear_pending(game, pid)
-        # reuse show via reply text
-        p = await game.db.fetchrow("SELECT * FROM ng_players WHERE player_id=$1", (tid,))
-        if not p:
-            await reply(message, "بازیکن پیدا نشد.", ik([[("↩️ پنل", "ad:home")]]))
-            return True
-        await reply(message, f"بازیکن `{tid}` پیدا شد. پروفایل:", ik([[("👤 باز کردن", f"ad:pv:{tid}")], [("↩️", "ad:home")]]))
+        # Full profile as text + open button
+        try:
+            body = await _format_player_admin_card(game, adm, int(tid))
+        except Exception:
+            log.exception("format player card")
+            body = f"بازیکن `{tid}` پیدا شد."
+        await reply(
+            message,
+            body,
+            ik([
+                [("👤 پنل کامل", f"ad:pv:{tid}")],
+                [("🔍 سرچ دوباره", "ad:psearch"), ("↩️ پنل", "ad:home")],
+            ]),
+        )
         return True
 
     if kind == "ad_warn":

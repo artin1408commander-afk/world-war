@@ -3966,25 +3966,56 @@ class Game:
         return dict(p)
 
     async def resolve_player_id(self, raw: str) -> int | None:
-        """Resolve @username or numeric id to player_id."""
+        """Resolve @username, display name, or numeric id to player_id."""
         s = (raw or "").strip()
         if not s:
             return None
-        if s.startswith("@"):
-            un = s[1:].lower()
-            row = await self.db.fetchrow(
-                "SELECT player_id FROM ng_players WHERE lower(COALESCE(username,''))=$1",
-                (un,),
-            )
-            return int(row["player_id"]) if row else None
+        s = s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        # Numeric ID
         try:
-            return int(s.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
+            digits = s.replace(",", "").replace(" ", "").lstrip("@")
+            if digits.isdigit():
+                pid = int(digits)
+                row = await self.db.fetchrow(
+                    "SELECT player_id FROM ng_players WHERE player_id=$1", (pid,)
+                )
+                if row:
+                    return int(row["player_id"])
+                # allow raw id even if not in table yet
+                return pid
         except Exception:
-            row = await self.db.fetchrow(
-                "SELECT player_id FROM ng_players WHERE lower(COALESCE(username,''))=$1",
-                (s.lower().lstrip("@"),),
-            )
-            return int(row["player_id"]) if row else None
+            pass
+        un = s.lstrip("@").lower().strip()
+        if not un:
+            return None
+        # Exact username
+        row = await self.db.fetchrow(
+            "SELECT player_id FROM ng_players WHERE lower(COALESCE(username,''))=$1",
+            (un,),
+        )
+        if row:
+            return int(row["player_id"])
+        # Exact display_name
+        row = await self.db.fetchrow(
+            "SELECT player_id FROM ng_players WHERE lower(COALESCE(display_name,''))=$1",
+            (un,),
+        )
+        if row:
+            return int(row["player_id"])
+        # Partial username / display
+        row = await self.db.fetchrow(
+            """
+            SELECT player_id FROM ng_players
+            WHERE lower(COALESCE(username,'')) LIKE $1
+               OR lower(COALESCE(display_name,'')) LIKE $1
+            ORDER BY last_seen_at DESC NULLS LAST
+            LIMIT 1
+            """,
+            (f"%{un}%",),
+        )
+        if row:
+            return int(row["player_id"])
+        return None
 
     async def ban(
 
