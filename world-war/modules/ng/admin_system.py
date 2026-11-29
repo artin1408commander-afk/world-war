@@ -1550,6 +1550,7 @@ class AdminSystem:
     def owner_panel_rows(self) -> list[list[tuple[str, str]]]:
         return [
             [("➕ افزودن ادمین", "ad:owner:add"), ("➖ حذف ادمین", "ad:owner:remove")],
+            [("🏳️ تنظیم کشور", "ad:owner:setcountry"), ("🔄 همگام استاف", "ad:owner:syncstaff")],
             [("📋 لیست ادمین‌ها", "ad:owner:list"), ("🔎 جستجوی ادمین", "ad:owner:search")],
             [("📨 پیام به ادمین‌ها", "ad:owner:bc"), ("🌍 Country Manager", "ad:owner:cm")],
             [("🔒 Jail", "ad:psearch"), ("👤 سرچ بازیکن", "ad:psearch")],
