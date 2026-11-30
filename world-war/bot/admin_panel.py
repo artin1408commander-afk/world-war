@@ -327,7 +327,7 @@ async def handle_admin_callback(game, bot, cq, pid, data, out, reply_message=Non
             if trow and hasattr(bot, "send_message"):
                 await bot.send_message(
                     int(trow["player_id"]),
-                    f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.\nبرای رفتن به منو اصلی حتما /start بزنید",
+                    f"🔒 تیکت #{tid} توسط پشتیبانی بسته شد.\nبرای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من».\nبرای رفتن به منو اصلی حتما /start بزنید",
                 )
         except Exception:
             log.exception("notify ticket close")
@@ -1165,7 +1165,14 @@ async def handle_admin_pending(game, bot, message, pid, text, st, reply) -> bool
         try:
             trow = await game.get_ticket(tid)
             if trow and hasattr(bot, "send_message"):
-                await bot.send_message(int(trow["player_id"]), f"💬 پاسخ ادمین به تیکت #{tid}:\n{text}")
+                await bot.send_message(
+                    int(trow["player_id"]),
+                    (
+                        f"📩 ادمین در مورد تیکت #{tid} به شما گفت:\n\n"
+                        f"{text}\n\n"
+                        f"برای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من»."
+                    )[:3500],
+                )
         except Exception:
             pass
         return True

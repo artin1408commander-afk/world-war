@@ -4450,6 +4450,19 @@ class Game:
                 "UPDATE ng_tickets SET updated_at=$1, last_admin_msg_at=$1, unread_admin=0 WHERE id=$2",
                 (now, int(ticket_id)),
             )
+            # Notify player about admin reply
+            try:
+                bot = getattr(self, "_bot_ref", None)
+                uid = int(t["player_id"])
+                if bot and hasattr(bot, "send_message") and uid and uid != int(sender_id):
+                    note = (
+                        f"📩 ادمین در مورد تیکت #{int(ticket_id)} به شما گفت:\n\n"
+                        f"{body}\n\n"
+                        f"برای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من»."
+                    )
+                    await bot.send_message(uid, note[:3500])
+            except Exception:
+                log.exception("notify player ticket reply")
         else:
             await self.db.execute(
                 "UPDATE ng_tickets SET updated_at=$1, last_user_msg_at=$1, unread_admin=1 WHERE id=$2",
@@ -4474,6 +4487,20 @@ class Game:
         # re-check
         t2 = await self.get_ticket(ticket_id)
         if t2 and (t2.get("status") or "") == "closed":
+            try:
+                bot = getattr(self, "_bot_ref", None)
+                uid = int(t.get("player_id") or 0)
+                if bot and hasattr(bot, "send_message") and uid:
+                    await bot.send_message(
+                        uid,
+                        (
+                            f"🔒 تیکت #{int(ticket_id)} توسط پشتیبانی بسته شد.\n"
+                            f"برای مشاهده کامل‌تر برو به بخش تیکت و «تیکت‌های من».\n"
+                            f"برای رفتن به منو اصلی حتما /start بزنید"
+                        ),
+                    )
+            except Exception:
+                log.exception("notify player ticket close")
             return "تیکت بسته شد."
         raise GameError("بستن تیکت در دیتابیس اعمال نشد.")
 
