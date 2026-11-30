@@ -2799,8 +2799,20 @@ def register_handlers(bot, app_ctx: dict):
             # owner callbacks — server-side authorization
             if data.startswith("ng:dcd") or data.startswith("ng:orec") or data.startswith("ng:o") or data.startswith("ng:owar") or data.startswith("ng:onuke") or data.startswith("ng:ostmt") or data.startswith("ng:onpt") or data.startswith("ng:ologs") or data.startswith("ng:ostart") or data.startswith("ng:oabout") or data.startswith("ng:oban") or data.startswith("ng:obansearch") or data.startswith("ng:ounban") or data.startswith("ng:otix") or data.startswith("ng:omoney") or data.startswith("ng:oreset") or data.startswith("ng:sapp") or data.startswith("ng:srej") or data.startswith("ng:nptok") or data.startswith("ng:nptno") or data.startswith("ng:logtoggle") or data.startswith("ng:otest") or data.startswith("ng:oforce") or data.startswith("ng:ou") or data.startswith("ng:otax") or data.startswith("ng:ocondemn") or data.startswith("ng:oureset") or data.startswith("ng:oally") or data.startswith("ng:oaway") or data.startswith("ng:orefstats") or data.startswith("ng:odbl") or data.startswith("ng:oudbl") or data.startswith("ng:olaws") or data.startswith("ng:lawok") or data.startswith("ng:lawno") or data.startswith("ng:oprice") or data.startswith("ng:odisc") or data.startswith("ng:ogiveall") or data.startswith("ng:odaily") or data.startswith("ng:ohp") or data.startswith("ng:osethp") or data.startswith("ng:oleg") or data.startswith("ng:owallet") or data.startswith("ng:olegprices") or data.startswith("ng:odonate") or data.startswith("ng:donrev"):
                 if not owner:
-                    await out("❌ دسترسی مجاز نیست.")
-                    return
+                    # Staff may use ticket / statement / law review callbacks
+                    staff_ok = False
+                    try:
+                        if data.startswith("ng:otix") or data.startswith("ng:otix:"):
+                            staff_ok = await game.staff_can(pid, "tickets.handle")
+                        elif data.startswith("ng:sapp") or data.startswith("ng:srej") or data.startswith("ng:ostmt"):
+                            staff_ok = await game.staff_can(pid, "statements.handle")
+                        elif data.startswith("ng:lawok") or data.startswith("ng:lawno") or data.startswith("ng:olaws"):
+                            staff_ok = await game.staff_can(pid, "rules.handle")
+                    except Exception:
+                        staff_ok = False
+                    if not staff_ok:
+                        await out("❌ دسترسی مجاز نیست.")
+                        return
             elif data not in (
                 "ng:cancel", "ng:joincheck",
             ) and not data.startswith("ng:joinlink") and not data.startswith("ng:joinurl"):
@@ -5981,14 +5993,14 @@ def register_handlers(bot, app_ctx: dict):
                 return
 
             if data == "ng:otix":
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 await out("🎫 مدیریت تیکت‌ها\nیک بخش را انتخاب کنید:", ik(ticket_owner_menu_kb()), force_new=True)
                 return
             if data == "ng:otix:openlist":
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 rows_t = await game.list_open_tickets()
                 if not rows_t:
@@ -6000,8 +6012,8 @@ def register_handlers(bot, app_ctx: dict):
                 await out("تیکت‌های باز:", ik(kb), force_new=True)
                 return
             if data == "ng:otix:unans":
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 rows_t = await game.list_unanswered_tickets()
                 if not rows_t:
@@ -6013,8 +6025,8 @@ def register_handlers(bot, app_ctx: dict):
                 await out("تیکت‌های جواب‌داده‌نشده:", ik(kb), force_new=True)
                 return
             if data.startswith("ng:otix:view:") or data.startswith("ng:otix:open:"):
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 try:
                     tid = int(str(data).split(":")[-1])
@@ -6031,16 +6043,16 @@ def register_handlers(bot, app_ctx: dict):
                 await out(body, ik(ticket_owner_view_kb(tid, is_open=is_open)), force_new=True)
                 return
             if data.startswith("ng:otix:reply:"):
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 tid = int(data.split(":")[-1])
                 _pending[pid] = {"kind": "ticket_reply_body", "ticket_id": tid, "is_admin": True}
                 await out("پاسخ ادمین را بنویسید:", ik([cancel_row()]), force_new=True)
                 return
             if data.startswith("ng:otix:close:"):
-                if not owner:
-                    await out("❌ فقط مالک", force_new=True)
+                if not owner and not await game.staff_can(pid, "tickets.handle"):
+                    await out("❌ مجاز نیستید", force_new=True)
                     return
                 try:
                     tid = int(str(data).split(":")[-1])

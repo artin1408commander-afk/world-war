@@ -3590,6 +3590,28 @@ class Game:
             return True
         return str(code).upper() in ("HELPER", "MSTAFF", "ASTAFF", "COSTAFF")
 
+    async def staff_can(self, pid: int, perm: str) -> bool:
+        """Owner always True; else admin_sys permission."""
+        try:
+            if self.is_owner(int(pid)):
+                return True
+        except Exception:
+            pass
+        try:
+            adm = getattr(self, "admin_sys", None)
+            if adm is None:
+                from modules.ng.admin_system import AdminSystem
+                self.admin_sys = AdminSystem(self.db, self)
+                adm = self.admin_sys
+                try:
+                    await adm.ensure_schema()
+                except Exception:
+                    pass
+            return bool(await adm.check_perm(int(pid), perm))
+        except Exception:
+            log.exception("staff_can %s %s", pid, perm)
+            return False
+
     def is_owner(self, pid: int) -> bool:
         """Primary or any active co-owner (server-side)."""
         try:
@@ -4414,7 +4436,7 @@ class Game:
             raise GameError("پیام خیلی بلند است")
         if not is_admin and int(t["player_id"]) != int(sender_id):
             raise GameError("دسترسی ندارید")
-        if is_admin and not self.is_owner(sender_id):
+        if is_admin and not await self.staff_can(sender_id, "tickets.handle"):
             raise GameError("مجاز نیستید")
         now = self._now_iso()
         mid = await self._next_ticket_msg_id()
@@ -4436,7 +4458,7 @@ class Game:
         return "✅ پیام ثبت شد."
 
     async def close_ticket(self, ticket_id: int, actor: int) -> str:
-        if not self.is_owner(actor):
+        if not await self.staff_can(actor, "tickets.handle"):
             raise GameError("مجاز نیستید")
         await self.ensure_ban_ticket_schema()
         t = await self.get_ticket(ticket_id)
