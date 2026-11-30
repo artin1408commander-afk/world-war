@@ -867,6 +867,7 @@ def register_handlers(bot, app_ctx: dict):
                     [("🕊 دیپلماسی", "ng:o:hub:diplo"), ("⚔️ جنگ", "ng:o:hub:wars")],
                     [("⚙️ تنظیمات", "ng:o:hub:settings"), ("📋 گزارش‌ها", "ng:o:hub:logs")],
                     [("🎫 تیکت‌ها", "ng:otix"), ("🔍 جستجوی بن", "ng:obansearch")],
+                    [("♻️ ریست جهان", "ng:oreset")],
                 ]
                 avail_line = (
                     "وضعیت شما: 🔕 در دسترس نیستم (تأییدها خودکار)"
@@ -5178,6 +5179,7 @@ def register_handlers(bot, app_ctx: dict):
                         [("جنگ باز", "ng:owar:1"), ("جنگ بسته", "ng:owar:0")],
                         [("هسته‌ای فعال", "ng:onuke:1"), ("هسته‌ای خاموش", "ng:onuke:0")],
                         [("کول‌داون ۳۰ث", "ng:ocd:30"), ("۲د", "ng:ocd:120"), ("۵د", "ng:ocd:300")],
+                        [("♻️ ریست جهان", "ng:oreset")],
                         back_row(),
                     ]))
                 elif hubk == "settings":
@@ -5323,6 +5325,23 @@ def register_handlers(bot, app_ctx: dict):
                 except GameError as e:
                     await out(f"❌ {e}")
                 return
+            if data == "ng:oreset":
+                if not owner:
+                    await out("❌ فقط مالک", force_new=True)
+                    return
+                await _clear_pending(game, pid)
+                await _set_pending(game, pid, "reset_phrase")
+                await out(
+                    "♻️ ریست کامل جهان\n━━━━━━━━━━━━\n"
+                    "⚠️ این کار تقریباً همه پیشرفت کشورها را ریست می‌کند.\n"
+                    "برای تأیید دقیق این عبارت را بفرستید:\n\n"
+                    "ریست کامل جهان\n\n"
+                    "برای انصراف: لغو",
+                    ik([cancel_row()]),
+                    force_new=True,
+                )
+                return
+
             if data == "ng:oaway":
                 cur = await game.get_owner_away()
                 if cur:
