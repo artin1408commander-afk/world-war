@@ -509,7 +509,18 @@ PRIVATE_ONLY_HINT = (
 )
 
 
+async def _dm_user(bot, pid: int, text: str, kb=None) -> None:
+    """Send private message only; never post into a group."""
+    if not pid or not bot or not hasattr(bot, "send_message"):
+        return
+    try:
+        await bot.send_message(int(pid), str(text)[:3500], components=kb)
+    except Exception:
+        log.exception("dm_user %s", pid)
+
+
 def register_handlers(bot, app_ctx: dict):
+
 
     game = app_ctx["game"]
     settings = app_ctx["settings"]
@@ -678,84 +689,68 @@ def register_handlers(bot, app_ctx: dict):
             if not pid:
                 return
             username, display = _names(message)
-            # Private-chat-only gameplay (groups: short hint, no execution)
+            # Groups: no bot commands / no ban-jail replies in group chat (silent)
             try:
                 if _is_group_chat(message):
-                    tstrip = (text or "").strip()
-                    if (
-                        tstrip in GAMEPLAY_TEXT_COMMANDS
-                        or tstrip.startswith(("/country", "/shop", "/attack"))
-                        or tstrip in ("خرید", "حمله", "کشور من", "انبار", "فروشگاه")
-                    ):
-                        try:
-                            await reply(message, PRIVATE_ONLY_HINT)
-                        except Exception:
-                            pass
-                        return
+                    return
             except Exception:
-                log.exception("private-only gate")
+                log.exception("group silence gate")
+            # From here: private chat only
             try:
                 await ensure(pid, username, display)
             except GameError as e:
                 err = str(e)
-                if err == "BANNED" or "مسدود" in err:
-                    ban = await game.get_ban_info(pid)
-                    notice = game.format_ban_user_notice(ban, display) if ban else "شما مسدود شده‌اید."
+                # Ban / Jail — notify ONLY in private chat (never group)
+                is_ban = err == "BANNED" or "مسدود" in err
+                is_jail = ("جیل" in err) or ("حبس" in err) or ("Jail" in err.lower())
+                if is_ban or is_jail:
+                    if is_ban:
+                        ban = await game.get_ban_info(pid)
+                        notice = game.format_ban_user_notice(ban, display) if ban else "شما مسدود شده‌اید."
+                        kb = banned_kb()
+                    else:
+                        notice = f"🔒 {err}" if err else "شما در جیل هستید."
+                        kb = None
                     early_st = await _get_pending(game, pid)
                     early_kind = (early_st or {}).get("kind") or ""
-                    # Cancel while banned
+                    # Cancel while banned/jailed
                     if text in ("لغو", "cancel", "/cancel", "❌ انصراف", "انصراف"):
                         await _clear_pending(game, pid)
-                        await reply(message, "عملیات لغو شد.", banned_kb())
+                        await _dm_user(bot, pid, "عملیات لغو شد.", banned_kb() if is_ban else None)
                         return
-                    # Ticket message body while banned — handle here and STOP (no normal menu)
-                    if early_kind == "ticket_new_body":
+                    # Ticket flows only while banned (not jail)
+                    if is_ban and early_kind == "ticket_new_body":
                         await _clear_pending(game, pid)
                         try:
                             tid, msg = await game.create_ticket(pid, text)
-                            await reply(
-                                message,
+                            await _dm_user(
+                                bot, pid,
                                 f"✅ {msg}\nشناسه تیکت: #{tid}",
                                 ik(ticket_user_inline()),
                             )
-                            try:
-                                if hasattr(bot, "send_message"):
-                                    for oid in await game.all_owner_ids():
-                                        try:
-                                            await bot.send_message(
-                                                int(oid),
-                                                f"یک تیکت جدید دریافت کرده‌اید : #{tid}",
-                                                components=ik([[("باز کردن", f"ng:otix:open:{tid}")]]),
-                                            )
-                                        except Exception:
-                                            pass
-                            except Exception:
-                                log.exception("notify owners new ticket")
-                        except GameError as ge:
-                            await reply(message, f"❌ {ge}", banned_kb())
-                        except Exception:
-                            log.exception("banned ticket_new_body")
-                            await reply(message, "❌ ثبت تیکت ناموفق بود. دوباره تلاش کنید.", banned_kb())
+                        except Exception as ge:
+                            await _dm_user(bot, pid, f"❌ {ge}", banned_kb())
                         return
-                    if early_kind == "ticket_reply_body":
+                    if is_ban and early_kind == "ticket_reply_body":
                         tid = int((early_st or {}).get("ticket_id") or 0)
                         await _clear_pending(game, pid)
                         try:
                             msg = await game.reply_ticket(tid, pid, text, is_admin=False)
-                            await reply(message, msg, ik(ticket_user_inline()))
-                        except GameError as ge:
-                            await reply(message, f"❌ {ge}", banned_kb())
-                        except Exception:
-                            log.exception("banned ticket_reply_body")
-                            await reply(message, "❌ ارسال پاسخ ناموفق بود.", banned_kb())
+                            await _dm_user(bot, pid, msg, ik(ticket_user_inline()))
+                        except Exception as ge:
+                            await _dm_user(bot, pid, f"❌ {ge}", banned_kb())
                         return
-                    if text in ("/start", "شروع", "منو", "menu", BTN_TICKET, "تیکت"):
+                    if is_ban and text in ("/start", "شروع", "منو", "menu", BTN_TICKET, "تیکت"):
                         if text in (BTN_TICKET, "تیکت"):
-                            await reply(message, "بخش تیکت:", ik(ticket_user_inline()))
+                            await _dm_user(bot, pid, "بخش تیکت:", ik(ticket_user_inline()))
                         else:
-                            await reply(message, notice, banned_kb())
+                            await _dm_user(bot, pid, notice, banned_kb())
                         return
-                    # ignore random messages while banned — never show main menu
+                    if is_jail and text in ("/start", "شروع", "منو", "menu"):
+                        await _dm_user(bot, pid, notice)
+                        return
+                    # Any other private message while banned/jailed: one soft DM, no spam loop hard
+                    # Only remind on /start already handled; ignore rest silently in PV too
                     return
                 else:
                     await reply(message, f"❌ {e}")
@@ -2506,6 +2501,18 @@ def register_handlers(bot, app_ctx: dict):
             pid = _uid(cq)
             if not pid or not data:
                 return
+            # No gameplay callbacks in groups
+            try:
+                msg_g = getattr(cq, "message", None)
+                if msg_g is not None and _is_group_chat(msg_g):
+                    try:
+                        if hasattr(cq, "answer"):
+                            await cq.answer(text="فقط در پیوی ربات", show_alert=True)
+                    except Exception:
+                        pass
+                    return
+            except Exception:
+                pass
             # --- Nuclear attack confirm: early guaranteed feedback ---
             if data.startswith("ng:nukego:"):
                 try:
