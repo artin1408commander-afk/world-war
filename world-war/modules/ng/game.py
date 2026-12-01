@@ -1019,6 +1019,12 @@ class Game:
         meta = self._cat.get(item) or {}
         if not meta:
             raise GameError("کالا یافت نشد")
+        if item == "d_nuke_shield":
+            code = await self.player_country(pid)
+            if not code:
+                raise GameError("کشور ندارید")
+            await self.assert_can_buy_nuke_shield(code, 1)
+            qty = 1.0
         # Custom typed qty and buttons share the same hard cap: 250 per cart line
         CART_LINE_CAP = 1000.0
         max_one = float(meta.get("max_per_order") or 10)
@@ -5081,6 +5087,28 @@ class Game:
             ),
         )
 
+    async def notify_all_players(self, text: str) -> int:
+        """DM every known player. Returns successful send count."""
+        bot = getattr(self, "_bot_ref", None) or getattr(self, "bot", None)
+        if not bot or not hasattr(bot, "send_message"):
+            return 0
+        body = str(text or "")[:3500]
+        if not body:
+            return 0
+        n = 0
+        try:
+            rows = await self.db.fetch("SELECT player_id FROM ng_players")
+        except Exception:
+            log.exception("notify_all_players fetch")
+            return 0
+        for r in rows or []:
+            try:
+                await bot.send_message(int(r["player_id"]), body)
+                n += 1
+            except Exception:
+                continue
+        return n
+
     async def broadcast_log(self, kind: str, text: str) -> None:
         """Queue log; actual Bale send is done by bot layer if group configured."""
         meta = await self.db.fetchrow("SELECT * FROM world_meta WHERE id=1")
@@ -5118,6 +5146,10 @@ class Game:
         return (row or {}).get("name_fa") or str(code)
 
     async def country_card(self, code: str) -> str:
+        try:
+            await self.expire_nuke_shields(code)
+        except Exception:
+            pass
         c = await self.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
         if not c:
             return "کشور یافت نشد."
@@ -5994,16 +6026,23 @@ class Game:
                 + "همه کالاها دوباره با قیمت پایه (بدون تخفیف) محاسبه می‌شوند."
             )
         await self.admin_log(actor, "shop_discount", f"{int(pct)}%")
+        notice = (
+            f"🏷 مدیریت {int(pct)}٪ تخفیف روی تمام آیتم‌های فروشگاه گذاشت.\n"
+            f"می‌توانید در فروشگاه ببینید."
+        )
+        try:
+            await self.broadcast_log("shop", notice)
+        except Exception:
+            log.exception("discount group log")
+        dm_n = 0
+        try:
+            dm_n = await self.notify_all_players(notice)
+        except Exception:
+            log.exception("discount dm")
         return (
-            f"✅ تخفیف سراسری {int(pct)}٪ فعال شد."
-            + "\n"
-            + "قیمت پایه کالاها در دیتابیس تغییر نکرد."
-            + "\n"
-            + "تخفیف فقط هنگام نمایش و خرید اعمال می‌شود."
-            + "\n"
-            + "آیتم‌های جدید و قیمت‌های ویرایش‌شده هم شامل می‌شوند."
-            + "\n"
-            + "فقط یک تخفیف همزمان فعال است."
+            f"✅ تخفیف سراسری {int(pct)}٪ فعال شد.\n"
+            f"قیمت خرید برای همه بازیکنان کاهش یافت.\n"
+            f"پیام برای {dm_n} بازیکن در پیوی ارسال شد."
         )
 
 
@@ -6183,6 +6222,11 @@ class Game:
             base = float(r["unit_price"])
             eff = base * (1.0 - disc / 100.0) if disc else base
             out.append({**dict(r), "unit_price": base, "price_eff": eff, "discount_pct": disc})
+        try:
+            from modules.ng.catalog import NEW_ITEM_CODES
+            out.sort(key=lambda x: (0 if x.get("item_code") in NEW_ITEM_CODES else 1, x.get("name_fa") or ""))
+        except Exception:
+            pass
         return out
 
     async def world_status_text(self, *, for_owner: bool = False) -> str:
