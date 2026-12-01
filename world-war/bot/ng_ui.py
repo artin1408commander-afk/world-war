@@ -854,6 +854,7 @@ def register_handlers(bot, app_ctx: dict):
                 avail_label = "🔕 در دسترس نیستم (فعال)" if away else "🔔 در دسترس هستم"
                 rows += [
                     [(avail_label, "ng:oaway"), ("🔄 تغییر دسترسی", "ng:oaway")],
+                    [("🏷 تخفیف سراسری", "ng:odiscount"), ("☢️ حذف همه ضداتمی", "ng:owipeshield")],
                     [("👤 بازیکنان", "ng:o:hub:players"), ("🗺 کشورها", "ng:o:hub:countries")],
                     [("🛡 Sethp ۱۰۰۰/۱۰۰۰", "ng:ohpfull")],
                     [("☠️ هاردکور", "ng:ohardcore:status"), ("💸 کسر همگانی", "ng:omassdeduct")],
@@ -863,7 +864,6 @@ def register_handlers(bot, app_ctx: dict):
                     [("⚙️ تنظیمات", "ng:o:hub:settings"), ("📋 گزارش‌ها", "ng:o:hub:logs")],
                     [("🎫 تیکت‌ها", "ng:otix"), ("🔍 جستجوی بن", "ng:obansearch")],
                     [("♻️ ریست جهان", "ng:oreset")],
-                    [("🏷 تخفیف سراسری", "ng:odiscount"), ("☢️ حذف همه ضداتمی", "ng:owipeshield")],
                 ]
                 avail_line = (
                     "وضعیت شما: 🔕 در دسترس نیستم (تأییدها خودکار)"
@@ -3732,7 +3732,19 @@ def register_handlers(bot, app_ctx: dict):
                     await out("کشور ندارید.")
                     return
                 nav_push(pid, "shop")
+                try:
+                    await game.ensure_shop_catalog()
+                except Exception:
+                    log.exception("v4 shophome ensure")
                 catmap = getattr(game, "_cat", {}) or {}
+                # if still empty-ish, force from module CATALOG
+                try:
+                    from modules.ng.catalog import CATALOG
+                    for c in CATALOG:
+                        catmap[c["item_code"]] = dict(c)
+                    game._cat = catmap
+                except Exception:
+                    pass
                 await out(v4ui.shop_hub_text(), ik(v4ui.shop_hub_rows(catmap)))
                 return
             if data.startswith("ng:v4:shop:"):
@@ -3740,8 +3752,20 @@ def register_handlers(bot, app_ctx: dict):
                     await out("کشور ندارید.")
                     return
                 cat = data.split(":")[-1]
+                try:
+                    await game.ensure_shop_catalog()
+                except Exception:
+                    log.exception("v4 shop cat ensure")
                 catmap = getattr(game, "_cat", {}) or {}
-                items = [m for m in catmap.values() if (m.get("category") or "other") == cat]
+                try:
+                    from modules.ng.catalog import CATALOG, NEW_ITEM_CODES
+                    for c in CATALOG:
+                        catmap[c["item_code"]] = dict(c)
+                    game._cat = catmap
+                    items = [m for m in catmap.values() if (m.get("category") or "other") == cat]
+                    items.sort(key=lambda x: (0 if x.get("item_code") in NEW_ITEM_CODES else 1, x.get("name_fa") or ""))
+                except Exception:
+                    items = [m for m in catmap.values() if (m.get("category") or "other") == cat]
                 try:
                     mult = await game.effective_shop_multiplier(pid, await game.db.fetchrow(
                         "SELECT * FROM ng_countries WHERE country_code=$1", (code,)
@@ -5200,6 +5224,8 @@ def register_handlers(bot, app_ctx: dict):
                     ]))
                 elif hubk == "economy":
                     await out("💰 اقتصاد", ik([
+                        [("🏷 تخفیف سراسری", "ng:odiscount")],
+                        [("⚙️ ست درآمد", "ng:osetincome"), ("💸 کسر همگانی", "ng:omassdeduct")],
                         [("💰 پرداخت درآمد روزانه", "ng:odaily"), ("💵 پول همگانی", "ng:ogiveall")],
                         [("تغییر پول کشور", "ng:omoney"), ("💰 مالیات", "ng:otax")],
                         [("🔒 قطع خرید", "ng:oshop:1"), ("🔓 آزاد خرید", "ng:oshop:0")],

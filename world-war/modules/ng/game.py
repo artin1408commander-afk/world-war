@@ -298,6 +298,16 @@ class Game:
                 self._cat[code] = dict(c)
         except Exception:
             log.exception("ensure_shop_catalog NEW upsert")
+        # Always sync memory catalog from CATALOG (source of truth for NEW items)
+        try:
+            from modules.ng.catalog import CATALOG
+            for c in CATALOG:
+                code = c.get("item_code")
+                if not code:
+                    continue
+                self._cat[code] = dict(c)
+        except Exception:
+            log.exception("sync _cat from CATALOG")
         try:
             await self._reload_catalog_prices()
         except Exception:
@@ -339,7 +349,10 @@ class Game:
                         c["daily_income"], c["maintenance"], c["is_building"],
                     ),
                 )
-            self._cat[c["item_code"]] = c
+            self._cat[c["item_code"]] = dict(c)
+        # full sync
+        for c in CATALOG:
+            self._cat[c["item_code"]] = dict(c)
         await self._reload_catalog_prices()
 
     async def _seed_countries(self) -> None:

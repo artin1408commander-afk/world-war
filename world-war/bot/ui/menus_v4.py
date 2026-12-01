@@ -183,9 +183,19 @@ def shop_hub_rows(catalog: dict) -> list:
 
 def shop_item_rows(items: list[dict], cat: str, mult: float = 1.0) -> list:
     rows = []
-    for m in sorted(items, key=lambda x: str(x.get("name_fa") or ""))[:40]:
+    try:
+        from modules.ng.catalog import NEW_ITEM_CODES
+    except Exception:
+        NEW_ITEM_CODES = set()
+    ordered = sorted(
+        items,
+        key=lambda x: (0 if x.get("item_code") in NEW_ITEM_CODES else 1, str(x.get("name_fa") or "")),
+    )[:50]
+    for m in ordered:
         ic = m.get("item_code")
         name = str(m.get("name_fa") or ic)[:28]
+        if ic in NEW_ITEM_CODES:
+            name = f"🆕 {name}"
         price = format_price(float(m.get("unit_price") or 0) * mult)
         rows.append([(f"{name} | {price}", f"ng:v4:item:{ic}")])
     rows.append([("⬅️ دسته‌ها", "ng:v4:shophome"), ("🛒 سبد", "ng:cart")])
