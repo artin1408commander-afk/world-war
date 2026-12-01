@@ -164,6 +164,13 @@ NEW_ITEM_CODES = {
     "m_kinzhal", "m_tomahawk_b", "m_hypersonic",
 }
 
+# Dedupe CATALOG by item_code (keep last)
+_seen = {}
+for _c in CATALOG:
+    _seen[_c["item_code"]] = _c
+CATALOG[:] = list(_seen.values())
+
+
 _CAT_CODES = {c["item_code"] for c in CATALOG}
 if "item_atom_bomb" in _CAT_CODES:
     CATALOG[:] = [c for c in CATALOG if c.get("item_code") != "item_atom_bomb"]

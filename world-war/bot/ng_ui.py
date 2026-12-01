@@ -3856,11 +3856,14 @@ def register_handlers(bot, app_ctx: dict):
                 try:
                     await game.ensure_shop_catalog()
                 except Exception:
-                    pass
+                    log.exception("shophome ensure catalog")
                 rows = []
                 pair = []
                 for cat, name in CAT_FA.items():
-                    n = len(items_in_category(cat))
+                    try:
+                        n = len(await game.list_catalog_by_category(cat))
+                    except Exception:
+                        n = len(items_in_category(cat))
                     pair.append((f"{name} ({n})", f"ng:shop:{cat}"))
                     if len(pair) == 2:
                         rows.append(pair)

@@ -246,26 +246,62 @@ class Game:
         return {k: True for k in keys}
 
     async def ensure_shop_catalog(self) -> None:
-        """Re-run catalog seed so new items appear without full world reset."""
-        for stmt in (
-            "ALTER TABLE ng_countries ADD COLUMN double_hp INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE ng_countries ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'country'",
-            "ALTER TABLE world_meta ADD COLUMN last_daily_date TEXT",
-            """CREATE TABLE IF NOT EXISTS ng_defense_hits (
-                country_code TEXT PRIMARY KEY,
-                hits INTEGER NOT NULL DEFAULT 0,
-                break_at INTEGER NOT NULL DEFAULT 3
-            )""",
-        ):
-            try:
-                await self.db.execute(stmt)
-            except Exception:
-                pass
+        """Force-seed catalog so new items appear without full world reset."""
         try:
-            await self.control.ensure_tables()
+            await self._seed_catalog()
+        except Exception:
+            log.exception("ensure_shop_catalog seed")
+        # Explicitly upsert NEW items from code catalog (DB may lag behind deploy)
+        try:
+            from modules.ng.catalog import CATALOG, NEW_ITEM_CODES
+            by_code = {c["item_code"]: c for c in CATALOG}
+            for code in NEW_ITEM_CODES:
+                c = by_code.get(code)
+                if not c:
+                    continue
+                exists = await self.db.fetchrow(
+                    "SELECT item_code FROM ng_shop_catalog WHERE item_code=$1", (code,)
+                )
+                vals = (
+                    c["item_code"], c["category"], c["name_fa"], c.get("description_fa") or "",
+                    float(c.get("unit_price") or 0), int(c.get("max_per_order") or 5),
+                    float(c.get("power_score") or 0), float(c.get("daily_income") or 0),
+                    float(c.get("maintenance") or 0), int(c.get("is_building") or 0),
+                )
+                if not exists:
+                    try:
+                        await self.db.execute(
+                            """
+                            INSERT INTO ng_shop_catalog (
+                                item_code, category, name_fa, description_fa, unit_price, max_per_order,
+                                power_score, daily_income, maintenance, is_building
+                            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                            """,
+                            vals,
+                        )
+                    except Exception:
+                        log.exception("insert new shop item %s", code)
+                else:
+                    try:
+                        await self.db.execute(
+                            """
+                            UPDATE ng_shop_catalog SET
+                                category=$2, name_fa=$3, description_fa=$4,
+                                unit_price=$5, max_per_order=$6, power_score=$7,
+                                daily_income=$8, maintenance=$9, is_building=$10
+                            WHERE item_code=$1
+                            """,
+                            vals,
+                        )
+                    except Exception:
+                        log.exception("update new shop item %s", code)
+                self._cat[code] = dict(c)
+        except Exception:
+            log.exception("ensure_shop_catalog NEW upsert")
+        try:
+            await self._reload_catalog_prices()
         except Exception:
             pass
-        await self._seed_catalog()
 
     async def _seed_catalog(self) -> None:
         """Insert new items; refresh metadata for existing without wiping inventory."""
@@ -6206,6 +6242,10 @@ class Game:
         return f"✅ قیمت «{name}» ثبت شد: {int(price):,}"
 
     async def list_catalog_by_category(self, category: str | None = None) -> list[dict]:
+        try:
+            await self.ensure_shop_catalog()
+        except Exception:
+            log.exception("list_catalog ensure")
         await self._reload_catalog_prices()
         if category:
             rows = await self.db.fetch(
@@ -6218,15 +6258,34 @@ class Game:
             )
         disc = await self.get_shop_discount_pct()
         out = []
-        for r in rows:
+        seen = set()
+        for r in rows or []:
+            code = str(r.get("item_code") or "")
+            seen.add(code)
             base = float(r["unit_price"])
             eff = base * (1.0 - disc / 100.0) if disc else base
             out.append({**dict(r), "unit_price": base, "price_eff": eff, "discount_pct": disc})
+        # Fallback: merge any CATALOG items missing from DB (so NEW items always show)
         try:
-            from modules.ng.catalog import NEW_ITEM_CODES
+            from modules.ng.catalog import CATALOG, NEW_ITEM_CODES
+            for c in CATALOG:
+                if category and str(c.get("category") or "") != str(category):
+                    continue
+                code = c.get("item_code")
+                if not code or code in seen:
+                    continue
+                base = float(c.get("unit_price") or 0)
+                eff = base * (1.0 - disc / 100.0) if disc else base
+                out.append({
+                    **dict(c),
+                    "unit_price": base,
+                    "price_eff": eff,
+                    "discount_pct": disc,
+                })
+                seen.add(code)
             out.sort(key=lambda x: (0 if x.get("item_code") in NEW_ITEM_CODES else 1, x.get("name_fa") or ""))
         except Exception:
-            pass
+            log.exception("list_catalog merge")
         return out
 
     async def world_status_text(self, *, for_owner: bool = False) -> str:
