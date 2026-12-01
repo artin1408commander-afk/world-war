@@ -863,6 +863,7 @@ def register_handlers(bot, app_ctx: dict):
                     [("⚙️ تنظیمات", "ng:o:hub:settings"), ("📋 گزارش‌ها", "ng:o:hub:logs")],
                     [("🎫 تیکت‌ها", "ng:otix"), ("🔍 جستجوی بن", "ng:obansearch")],
                     [("♻️ ریست جهان", "ng:oreset")],
+                    [("🏷 تخفیف سراسری", "ng:odiscount"), ("☢️ حذف همه ضداتمی", "ng:owipeshield")],
                 ]
                 avail_line = (
                     "وضعیت شما: 🔕 در دسترس نیستم (تأییدها خودکار)"
@@ -1645,6 +1646,29 @@ def register_handlers(bot, app_ctx: dict):
                     await reply(message, msg, main_kb(owner) if "موفق" in str(msg) or "✅" in str(msg) else None)
                     if "✅" not in str(msg) and pid in _pending:
                         await reply(message, "دوباره مبلغ را بفرستید یا لغو کنید.", ik([cancel_row()]))
+                    return
+                if kind == "shop_discount_pct":
+                    await _clear_pending(game, pid)
+                    raw = (text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+                    try:
+                        pct = float(raw.replace("%", "").replace("٪", "").strip())
+                    except Exception:
+                        await reply(message, "یک عدد از ۱ تا ۷۰ وارد کنید (یا ۰ برای خاموش).", ik([cancel_row()]))
+                        await _set_pending(game, pid, "shop_discount_pct")
+                        return
+                    try:
+                        msg = await game.set_shop_discount(pid, pct)
+                        if pct > 0:
+                            try:
+                                await game.broadcast_log(
+                                    "shop",
+                                    f"🏷 مدیریت {int(pct)}٪ تخفیف روی تمام آیتم‌های فروشگاه گذاشت.\nمی‌توانید در فروشگاه ببینید.",
+                                )
+                            except Exception:
+                                pass
+                    except GameError as e:
+                        msg = f"❌ {e}"
+                    await reply(message, msg, main_kb(True))
                     return
                 if kind == "reset_phrase":
                     await _clear_pending(game, pid)
@@ -3794,11 +3818,20 @@ def register_handlers(bot, app_ctx: dict):
                     await out(f"در دسته «{title}» محصولی نیست. ربات را یک‌بار ری‌استارت کنید.")
                     return
                 disc = await game.get_shop_discount_pct()
+                try:
+                    from modules.ng.catalog import NEW_ITEM_CODES
+                    items = sorted(
+                        items,
+                        key=lambda x: (0 if x.get("item_code") in NEW_ITEM_CODES else 1, x.get("name_fa") or ""),
+                    )
+                except Exception:
+                    pass
                 rows = []
                 for i in items:
                     p = int(float(i.get("price_eff") or i["unit_price"]))
                     tag = f" (−{int(disc)}٪)" if disc else ""
-                    rows.append([(f"{i['name_fa']} — {p:,}{tag}", f"ng:item:{i['item_code']}")])
+                    nm = game.shop_item_label(str(i.get("item_code") or ""), str(i.get("name_fa") or ""))
+                    rows.append([(f"{nm} — {p:,}{tag}", f"ng:item:{i['item_code']}")])
                 rows.append([("🛒 سبد", "ng:cart"), ("⬅️ دسته‌ها", "ng:shophome")])
                 rows.append(back_row())
                 await out(f"🛒 {title}\n{len(items)} محصول:", ik(rows))
@@ -6419,6 +6452,29 @@ def register_handlers(bot, app_ctx: dict):
                     ik([cancel_row()]),
                 )
                 return
+            if data == "ng:owipeshield":
+                if not owner:
+                    await out("❌ فقط مالک", force_new=True)
+                    return
+                await out(
+                    "☢️ حذف تمام ضداتمی‌های همه بازیکنان\n"
+                    "آیا مطمئن هستید؟",
+                    ik([
+                        [("✅ تأیید حذف همه", "ng:owipeshield:go")],
+                        cancel_row(),
+                    ]),
+                    force_new=True,
+                )
+                return
+            if data == "ng:owipeshield:go":
+                if not owner:
+                    await out("❌ فقط مالک", force_new=True)
+                    return
+                try:
+                    await out(await game.wipe_all_nuke_shields(pid), force_new=True)
+                except GameError as e:
+                    await out(f"❌ {e}", force_new=True)
+                return
             if data == "ng:odiscount":
                 cur = await game.get_shop_discount_pct()
                 status = (
@@ -6427,6 +6483,7 @@ def register_handlers(bot, app_ctx: dict):
                     else "تخفیف فعلی: خاموش (قیمت پایه)"
                 )
                 rows = [
+                    [("✍️ ورود درصد ۱–۷۰", "ng:odiscount:type")],
                     [("۱۰٪", "ng:odiscon:10"), ("۲۰٪", "ng:odiscon:20")],
                     [("۳۰٪", "ng:odiscon:30"), ("۴۰٪", "ng:odiscon:40")],
                     [("۵۰٪", "ng:odiscon:50"), ("۶۰٪", "ng:odiscon:60")],
@@ -6447,7 +6504,16 @@ def register_handlers(bot, app_ctx: dict):
             if data.startswith("ng:odiscon:"):
                 pct = float(data.split(":")[-1])
                 try:
-                    await out(await game.set_shop_discount(pid, pct))
+                    msg = await game.set_shop_discount(pid, pct)
+                    if pct > 0:
+                        try:
+                            await game.broadcast_log(
+                                "shop",
+                                f"🏷 مدیریت {int(pct)}٪ تخفیف روی تمام آیتم‌های فروشگاه گذاشت.\nمی‌توانید در فروشگاه ببینید.",
+                            )
+                        except Exception:
+                            pass
+                    await out(msg)
                 except GameError as e:
                     await out(f"❌ {e}")
                 return

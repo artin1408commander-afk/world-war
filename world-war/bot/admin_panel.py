@@ -801,6 +801,10 @@ async def _format_player_admin_card(game, adm, tid: int) -> str:
         code = p.get("country_code")
     c = None
     if code:
+        try:
+            await game.recalc_income(code)
+        except Exception:
+            pass
         c = await game.db.fetchrow("SELECT * FROM ng_countries WHERE country_code=$1", (code,))
     ban = None
     try:
@@ -883,7 +887,7 @@ async def _format_player_admin_card(game, adm, tid: int) -> str:
         "",
         "💰 اقتصاد",
         f"• خزانه: {treasury:,}",
-        f"• درآمد روزانه: {daily:,}",
+        f"• درآمد روزانه (لحظه‌ای): {daily:,}",
         f"• هزینه روزانه: {expense:,}",
         f"• کسر درآمد (owner cut): {income_cut:,}",
         f"• موجودی نقدی پلیر: {cash:,}",

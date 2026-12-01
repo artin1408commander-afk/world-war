@@ -37,6 +37,14 @@ def store_categories_present(catalog: dict[str, dict]) -> list[tuple[str, str]]:
     return out
 
 
+def _is_new(code: str) -> bool:
+    try:
+        from modules.ng.catalog import NEW_ITEM_CODES
+        return code in NEW_ITEM_CODES
+    except Exception:
+        return False
+
+
 def items_in_category(catalog: dict[str, dict], cat: str) -> list[dict]:
     if cat == "military":
         cats = set(CAT_ALIASES["military"])
@@ -50,7 +58,13 @@ def items_in_category(catalog: dict[str, dict], cat: str) -> list[dict]:
             or "oil" in str(m.get("item_code", "")).lower()
             or "نفت" in str(m.get("name_fa", ""))
         ]
-    return [m for m in catalog.values() if (m.get("category") or "other") == cat]
+    items = [m for m in catalog.values() if (m.get("category") or "other") == cat]
+    try:
+        from modules.ng.catalog import NEW_ITEM_CODES
+        items.sort(key=lambda m: (0 if m.get("item_code") in NEW_ITEM_CODES else 1, m.get("name_fa") or ""))
+    except Exception:
+        pass
+    return items
 
 
 def format_price(n: float) -> str:

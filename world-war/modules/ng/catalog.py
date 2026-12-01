@@ -145,6 +145,25 @@ for _it in CATALOG:
         except Exception:
             pass
 # ensure single atom bomb entry
+CATALOG.extend([
+
+    {'item_code': 'a_f35b', 'category': 'air', 'name_fa': 'جنگنده F-35B جدید', 'name_en': 'F-35B', 'origin_fa': 'آمریکا', 'description_fa': 'جنگنده نسل پنجم — آیتم جدید', 'unit_price': 18500000, 'max_per_order': 5, 'power_score': 55.0, 'damage': 55.0, 'defense': 8.0, 'accuracy': 92.0, 'technology_level': 5, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 25000, 'is_building': 0},
+    {'item_code': 'a_su57', 'category': 'air', 'name_fa': 'جنگنده سوخو-۵۷ جدید', 'name_en': 'Su-57', 'origin_fa': 'روسیه', 'description_fa': 'جنگنده رادارگریز — آیتم جدید', 'unit_price': 17200000, 'max_per_order': 5, 'power_score': 52.0, 'damage': 52.0, 'defense': 7.0, 'accuracy': 90.0, 'technology_level': 5, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 23000, 'is_building': 0},
+    {'item_code': 'a_rafale', 'category': 'air', 'name_fa': 'جنگنده رافال جدید', 'name_en': 'Rafale', 'origin_fa': 'فرانسه', 'description_fa': 'جنگنده چندمنظوره — آیتم جدید', 'unit_price': 14800000, 'max_per_order': 6, 'power_score': 48.0, 'damage': 48.0, 'defense': 6.0, 'accuracy': 91.0, 'technology_level': 5, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 20000, 'is_building': 0},
+    {'item_code': 's_type45', 'category': 'sea', 'name_fa': 'ناوشکن Type-45 جدید', 'name_en': 'Type 45', 'origin_fa': 'انگلیس', 'description_fa': 'ناوشکن پدافند هوایی — آیتم جدید', 'unit_price': 22000000, 'max_per_order': 3, 'power_score': 40.0, 'damage': 28.0, 'defense': 35.0, 'accuracy': 88.0, 'technology_level': 5, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 30000, 'is_building': 0},
+    {'item_code': 's_zumwalt', 'category': 'sea', 'name_fa': 'ناوشکن زوموالت جدید', 'name_en': 'Zumwalt', 'origin_fa': 'آمریکا', 'description_fa': 'ناوشکن پنهانکار — آیتم جدید', 'unit_price': 28000000, 'max_per_order': 2, 'power_score': 48.0, 'damage': 40.0, 'defense': 30.0, 'accuracy': 90.0, 'technology_level': 5, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 40000, 'is_building': 0},
+    {'item_code': 's_kilo', 'category': 'sea', 'name_fa': 'زیردریایی کیلو جدید', 'name_en': 'Kilo Sub', 'origin_fa': 'روسیه', 'description_fa': 'زیردریایی دیزلی — آیتم جدید', 'unit_price': 16500000, 'max_per_order': 3, 'power_score': 36.0, 'damage': 38.0, 'defense': 12.0, 'accuracy': 85.0, 'technology_level': 4, 'consumption_type': 'sortie', 'daily_income': 0, 'maintenance': 18000, 'is_building': 0},
+    {'item_code': 'm_kinzhal', 'category': 'missile', 'name_fa': 'موشک کینژال جدید', 'name_en': 'Kinzhal', 'origin_fa': 'روسیه', 'description_fa': 'موشک هواپرتاب مافوق‌صوت — آیتم جدید', 'unit_price': 12500000, 'max_per_order': 4, 'power_score': 60.0, 'damage': 60.0, 'defense': 0.0, 'accuracy': 88.0, 'technology_level': 5, 'consumption_type': 'expendable', 'daily_income': 0, 'maintenance': 0, 'is_building': 0},
+    {'item_code': 'm_tomahawk_b', 'category': 'missile', 'name_fa': 'موشک تاماهاوک بلوک جدید', 'name_en': 'Tomahawk Block', 'origin_fa': 'آمریکا', 'description_fa': 'کروز دوربرد — آیتم جدید', 'unit_price': 9800000, 'max_per_order': 6, 'power_score': 42.0, 'damage': 42.0, 'defense': 0.0, 'accuracy': 93.0, 'technology_level': 5, 'consumption_type': 'expendable', 'daily_income': 0, 'maintenance': 0, 'is_building': 0},
+    {'item_code': 'm_hypersonic', 'category': 'missile', 'name_fa': 'موشک هایپرسونیک جدید', 'name_en': 'Hypersonic', 'origin_fa': 'عمومی', 'description_fa': 'موشک مافوق‌صوت — آیتم جدید', 'unit_price': 15500000, 'max_per_order': 3, 'power_score': 70.0, 'damage': 70.0, 'defense': 0.0, 'accuracy': 86.0, 'technology_level': 5, 'consumption_type': 'expendable', 'daily_income': 0, 'maintenance': 0, 'is_building': 0},
+
+])
+
+NEW_ITEM_CODES = {
+    "a_f35b", "a_su57", "a_rafale", "s_type45", "s_zumwalt", "s_kilo",
+    "m_kinzhal", "m_tomahawk_b", "m_hypersonic",
+}
+
 _CAT_CODES = {c["item_code"] for c in CATALOG}
 if "item_atom_bomb" in _CAT_CODES:
     CATALOG[:] = [c for c in CATALOG if c.get("item_code") != "item_atom_bomb"]

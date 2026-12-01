@@ -1123,6 +1123,8 @@ class Game:
             for it in items:
                 if it.get("category") == "nuclear" and not nuke_on:
                     raise GameError("قابلیت هسته‌ای بازی توسط سازمان ملل بسته است.")
+                if it.get("item_code") == "d_nuke_shield":
+                    await self.assert_can_buy_nuke_shield(country_code, float(it.get("quantity") or it.get("qty") or 1))
             await tx.execute(
                 "UPDATE ng_countries SET treasury=$1 WHERE country_code=$2",
                 (float(c["treasury"]) - total, country_code),
@@ -1178,6 +1180,14 @@ class Game:
                 )
         except Exception:
             log.exception("checkout dedup finalize")
+        # Anti-nuke buy: 12h life + 24h cooldown
+        try:
+            for it in items:
+                if it.get("item_code") == "d_nuke_shield":
+                    await self.register_nuke_shield_buy(country_code)
+                    break
+        except Exception:
+            log.exception("register nuke shield buy")
         return f"✅ خرید موفق\nمبلغ: {int(total):,}\n🧾 رسید: {checkout_key or '-'}"
 
     async def recalc_income(self, code: str) -> None:
@@ -5931,6 +5941,15 @@ class Game:
             })
             self._cat[code] = base
 
+    def shop_item_label(self, item_code: str, name_fa: str) -> str:
+        try:
+            from modules.ng.catalog import NEW_ITEM_CODES
+            if item_code in NEW_ITEM_CODES:
+                return f"🆕 {name_fa} (جدید)"
+        except Exception:
+            pass
+        return name_fa
+
     async def get_shop_discount_pct(self) -> float:
         """Global shop discount %. Catalog base prices are never mutated."""
         try:
@@ -5957,13 +5976,15 @@ class Game:
             )
 
     async def set_shop_discount(self, actor: int, pct: float) -> str:
-        """Single global runtime discount. Off restores base prices automatically."""
+        """Single global runtime discount 0 or 1..70. Catalog base prices never mutated."""
         if not self.is_owner(actor):
             raise GameError("فقط مالک")
         pct = float(pct)
-        allowed = {0, 10, 20, 30, 40, 50, 60, 70}
-        if pct not in allowed:
-            raise GameError("تخفیف باید یکی از ۰/۱۰/۲۰/۳۰/۴۰/۵۰/۶۰/۷۰ باشد.")
+        if pct < 0 or pct > 70:
+            raise GameError("درصد تخفیف باید بین ۰ تا ۷۰ باشد.")
+        pct = int(round(pct))
+        if pct != 0 and pct < 1:
+            raise GameError("حداقل تخفیف ۱٪ است (یا ۰ برای خاموش).")
         await self._write_setting_raw("shop_discount_pct", str(int(pct)))
         if pct <= 0:
             await self.admin_log(actor, "shop_discount", "off")
@@ -5984,6 +6005,140 @@ class Game:
             + "\n"
             + "فقط یک تخفیف همزمان فعال است."
         )
+
+
+    async def ensure_nuke_shield_meta(self) -> None:
+        try:
+            await self.db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ng_nuke_shield_meta (
+                    country_code TEXT PRIMARY KEY,
+                    expires_at TEXT,
+                    last_buy_at TEXT
+                )
+                """
+            )
+        except Exception:
+            log.exception("ensure nuke shield meta")
+
+    async def expire_nuke_shields(self, country_code: str | None = None) -> int:
+        """Remove expired anti-nuke units (12h lifetime). Returns removed qty total."""
+        await self.ensure_nuke_shield_meta()
+        now = datetime.now(timezone.utc)
+        removed = 0
+        try:
+            if country_code:
+                rows = await self.db.fetch(
+                    "SELECT country_code, expires_at FROM ng_nuke_shield_meta WHERE country_code=$1",
+                    (country_code,),
+                )
+            else:
+                rows = await self.db.fetch("SELECT country_code, expires_at FROM ng_nuke_shield_meta")
+        except Exception:
+            return 0
+        for r in rows or []:
+            exp = r.get("expires_at")
+            if not exp:
+                continue
+            try:
+                exp_dt = datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+            except Exception:
+                continue
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt > now:
+                continue
+            code = r["country_code"]
+            try:
+                inv = await self.db.fetchrow(
+                    "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code='d_nuke_shield'",
+                    (code,),
+                )
+                q = float((inv or {}).get("quantity") or 0)
+                if q > 0:
+                    removed += int(q)
+                await self.db.execute(
+                    "DELETE FROM ng_inventory WHERE country_code=$1 AND item_code='d_nuke_shield'",
+                    (code,),
+                )
+                await self.db.execute(
+                    "DELETE FROM ng_nuke_shield_meta WHERE country_code=$1", (code,),
+                )
+                try:
+                    await self.db.execute(
+                        "DELETE FROM ng_nuke_shield_wear WHERE country_code=$1", (code,),
+                    )
+                except Exception:
+                    pass
+            except Exception:
+                log.exception("expire shield %s", code)
+        return removed
+
+    async def register_nuke_shield_buy(self, country_code: str) -> None:
+        """After successful buy of 1 shield: set 12h expiry and 24h buy cooldown."""
+        await self.ensure_nuke_shield_meta()
+        now = datetime.now(timezone.utc)
+        exp = (now + timedelta(hours=12)).isoformat()
+        last = now.isoformat()
+        row = await self.db.fetchrow(
+            "SELECT country_code FROM ng_nuke_shield_meta WHERE country_code=$1",
+            (country_code,),
+        )
+        if row:
+            await self.db.execute(
+                "UPDATE ng_nuke_shield_meta SET expires_at=$1, last_buy_at=$2 WHERE country_code=$3",
+                (exp, last, country_code),
+            )
+        else:
+            await self.db.execute(
+                "INSERT INTO ng_nuke_shield_meta (country_code, expires_at, last_buy_at) VALUES ($1,$2,$3)",
+                (country_code, exp, last),
+            )
+
+    async def assert_can_buy_nuke_shield(self, country_code: str, qty: float) -> None:
+        await self.ensure_nuke_shield_meta()
+        await self.expire_nuke_shields(country_code)
+        if float(qty) > 1:
+            raise GameError("حداکثر ۱ ضد اتم در هر خرید.")
+        row = await self.db.fetchrow(
+            "SELECT last_buy_at FROM ng_nuke_shield_meta WHERE country_code=$1",
+            (country_code,),
+        )
+        last = (row or {}).get("last_buy_at")
+        if last:
+            try:
+                last_dt = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - last_dt < timedelta(hours=24):
+                    raise GameError("در هر ۲۴ ساعت فقط ۱ ضد اتم می‌توانید بخرید.")
+            except GameError:
+                raise
+            except Exception:
+                pass
+
+    async def wipe_all_nuke_shields(self, actor: int) -> str:
+        if not self.is_owner(int(actor)):
+            raise GameError("فقط مالک")
+        await self.ensure_nuke_shield_meta()
+        n = 0
+        try:
+            rows = await self.db.fetch(
+                "SELECT country_code, quantity FROM ng_inventory WHERE item_code='d_nuke_shield' AND quantity>0"
+            )
+            for r in rows or []:
+                n += int(float(r.get("quantity") or 0))
+            await self.db.execute("DELETE FROM ng_inventory WHERE item_code='d_nuke_shield'")
+            await self.db.execute("DELETE FROM ng_nuke_shield_meta")
+            try:
+                await self.db.execute("DELETE FROM ng_nuke_shield_wear")
+            except Exception:
+                pass
+        except Exception:
+            log.exception("wipe shields")
+            raise GameError("حذف ضداتمی‌ها ناموفق بود")
+        await self.admin_log(int(actor), "wipe_nuke_shields", str(n))
+        return f"✅ تمام ضداتمی‌ها حذف شد. تعداد واحد پاک‌شده: {n}"
 
     async def set_item_unit_price(self, actor: int, item_code: str, price: float) -> str:
         if not self.is_owner(actor):
@@ -7418,6 +7573,10 @@ class Game:
             shield_blocked = False
             shield_note = ""
             try:
+                try:
+                    await self.expire_nuke_shields(defender)
+                except Exception:
+                    pass
                 inv_s = await tx.fetchrow(
                     "SELECT quantity FROM ng_inventory WHERE country_code=$1 AND item_code='d_nuke_shield'",
                     (defender,),

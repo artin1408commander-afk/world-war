@@ -470,12 +470,53 @@ class ControlService:
         except Exception:
             log.exception("away auto law")
 
+
+        # Popular satisfaction: +5..10% per law (cap 100); revolt if <=30
+        sat_note = ""
+        try:
+            import random
+            bump = random.randint(5, 10)
+            crow = await self.db.fetchrow(
+                "SELECT satisfaction FROM ng_country_control WHERE country_code=$1", (code,)
+            )
+            if crow is None:
+                await self.db.execute(
+                    "INSERT INTO ng_country_control (country_code, satisfaction) VALUES ($1, $2)",
+                    (code, min(100.0, 70.0 + bump)),
+                )
+                new_sat = min(100.0, 70.0 + bump)
+            else:
+                cur = float(crow.get("satisfaction") or 70)
+                new_sat = min(100.0, cur + bump)
+                await self.db.execute(
+                    "UPDATE ng_country_control SET satisfaction=$1 WHERE country_code=$2",
+                    (new_sat, code),
+                )
+            sat_note = f"\n😊 رضایت مردمی: +{bump}% → {int(new_sat)}/100"
+            if new_sat <= 30:
+                # revolt destroy
+                try:
+                    await self.g.db.execute(
+                        "UPDATE ng_countries SET is_destroyed=1, hp=0, owner_player_id=NULL WHERE country_code=$1",
+                        (code,),
+                    )
+                    await self.g.db.execute(
+                        "UPDATE ng_players SET country_code=NULL WHERE country_code=$1",
+                        (code,),
+                    )
+                    sat_note += "\n💥 با سقوط رضایت مردمی به ۳۰٪ یا کمتر، مردم کشور را نابود کردند!"
+                except Exception:
+                    log.exception("revolt destroy")
+        except Exception:
+            log.exception("law satisfaction bump")
+
         return (
             f"✅ قانون «{title}» ثبت شد و برای بررسی سازمان ملل ارسال گردید." + "\n"
             + f"شناسه: #{lid}" + "\n"
             + f"💰 پاداش ثبت: +{int(reward):,} به خزانه" + "\n"
             + f"موجودی جدید خزانه: {int(new_treas):,}" + "\n"
             + "(این مبلغ جدا از درآمد روزانه است)"
+            + sat_note
         )
 
     async def review_law(
